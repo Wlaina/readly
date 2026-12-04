@@ -5,6 +5,11 @@ name: iOS build
 
 on:
   workflow_dispatch:
+    inputs:
+      fonts:
+        description: 内嵌 Anthropic 字体（公开发布的包选 false）
+        type: boolean
+        default: true
   push:
     branches: [ios]
 
@@ -35,6 +40,7 @@ jobs:
 
       # 字体不进开源仓库：放在一个草稿 Release（外人看不到）里，编译时下载
       - name: 下载字体
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.fonts }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
