@@ -4,6 +4,7 @@
  */
 import { isTauri } from './storage'
 import { isAndroid } from './device'
+import { iosValue, isIOSApp } from './ios'
 import { tr } from './i18n'
 
 export interface WatchedFolder {
@@ -57,6 +58,8 @@ export interface FolderEntry {
 export const foldersSupported = isTauri
 
 const bridge = () => (window as any).ReadlyAndroid
+/** iOS 的文件夹授权书签（见 readly-ios 插件的 pickFolder） */
+const isIOSFolder = (uri: string) => uri.startsWith('ios-bookmark:')
 
 export const entryKey = (e: FolderEntry) => `${e.rel}|${e.size}|${e.mtime}`
 /** 从 known 的键（rel|size|mtime）取回文件路径；Windows 文件名里不会有 “|” */
@@ -64,6 +67,11 @@ export const keyRel = (key: string) => key.split('|').slice(0, -2).join('|')
 export const entryName =(e: FolderEntry) => e.rel.split('/').pop() ?? e.rel
 
 export async function pickFolder(): Promise<{ name: string; path?: string; uri?: string } | null> {
+  if (isIOSApp) {
+    // iOS：“文件”App 的文件夹选择器（可以选 iCloud 云盘里的文件夹），uri 是系统授权书签
+    const r = await iosValue<{ uri: string; name: string } | null>('pickFolder')
+    return r ? { name: r.name, uri: r.uri } : null
+  }
   if (isAndroid && bridge()?.pickFolder) {
     return new Promise(resolve => {
       ;(window as any).__readlyFolderPicked = (r: { uri: string; name: string } | null) => {
@@ -81,7 +89,8 @@ export async function pickFolder(): Promise<{ name: string; path?: string; uri?:
 
 export async function listFolder(f: WatchedFolder): Promise<FolderEntry[]> {
   if (f.uri) {
-    const raw = JSON.parse(bridge()?.scanFolder(f.uri) ?? '[]')
+    const text = isIOSFolder(f.uri) ? await iosValue<string>('scanFolder', { uri: f.uri }) : bridge()?.scanFolder(f.uri)
+    const raw = JSON.parse(text ?? '[]')
     if (!Array.isArray(raw)) throw new Error(raw.error ?? tr('无法读取文件夹'))
     return raw
   }
@@ -92,7 +101,10 @@ export async function listFolder(f: WatchedFolder): Promise<FolderEntry[]> {
 export async function readFolderEntry(f: WatchedFolder, e: FolderEntry): Promise<Uint8Array> {
   const { invoke } = await import('@tauri-apps/api/core')
   if (f.uri) {
-    const path: string = bridge()?.copyFolderFile(f.uri, e.id, entryName(e)) ?? ''
+    const path: string =
+      (isIOSFolder(f.uri)
+        ? await iosValue<string>('copyFolderFile', { uri: f.uri, id: e.id ?? e.rel, name: entryName(e) })
+        : bridge()?.copyFolderFile(f.uri, e.id, entryName(e))) ?? ''
     if (!path) throw new Error(tr('无法读取 {name}', { name: e.rel }))
     return new Uint8Array(await invoke<ArrayBuffer>('read_cache_file', { path }))
   }
@@ -100,5 +112,5 @@ export async function readFolderEntry(f: WatchedFolder, e: FolderEntry): Promise
 }
 
 export function releaseFolder(f: WatchedFolder) {
-  if (f.uri) bridge()?.releaseFolder?.(f.uri)
+  if (f.uri && !isIOSFolder(f.uri)) bridge()?.releaseFolder?.(f.uri)
 }

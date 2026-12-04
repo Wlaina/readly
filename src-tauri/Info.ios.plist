@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- 合并进 iOS 版的 Info.plist。EPUB / TXT 的文档类型在 tauri.ios.conf.json 的 fileAssociations 里（Tauri 会覆盖这里的同名键） -->
+<plist version="1.0">
+<dict>
+  <!-- 系统先把文件复制进 Readly 的 Inbox，再交给 Readly（不在原处编辑别人的文件） -->
+  <key>LSSupportsOpeningDocumentsInPlace</key>
+  <false/>
+  <key>ITSAppUsesNonExemptEncryption</key>
+  <false/>
+</dict>
+</plist>

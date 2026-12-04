@@ -153,6 +153,51 @@ export function loadCover(hash: string, size: CoverSize = 'thumb'): Promise<stri
 
 const backdropCache = new Map<string, string>()
 
+/** 提高饱和度（和 CSS saturate() 同一个矩阵） */
+function saturate(px: Uint8ClampedArray, k: number) {
+  for (let i = 0; i < px.length; i += 4) {
+    const r = px[i], g = px[i + 1], b = px[i + 2]
+    const l = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    px[i] = l + (r - l) * k
+    px[i + 1] = l + (g - l) * k
+    px[i + 2] = l + (b - l) * k
+  }
+}
+
+/** 横竖各做一遍盒式模糊（边缘按最近的像素延伸）；连做三遍接近高斯模糊 */
+function boxBlur(px: Uint8ClampedArray, w: number, h: number, r: number) {
+  const tmp = new Float32Array(Math.max(w, h) * 3)
+  const pass = (len: number, lines: number, at: (line: number, i: number) => number) => {
+    const n = 2 * r + 1
+    for (let line = 0; line < lines; line++) {
+      for (let i = 0; i < len; i++) {
+        const o = at(line, i)
+        tmp[i * 3] = px[o]
+        tmp[i * 3 + 1] = px[o + 1]
+        tmp[i * 3 + 2] = px[o + 2]
+      }
+      let sr = 0, sg = 0, sb = 0
+      for (let k = -r; k <= r; k++) {
+        const j = Math.min(len - 1, Math.max(0, k)) * 3
+        sr += tmp[j]; sg += tmp[j + 1]; sb += tmp[j + 2]
+      }
+      for (let i = 0; i < len; i++) {
+        const o = at(line, i)
+        px[o] = sr / n
+        px[o + 1] = sg / n
+        px[o + 2] = sb / n
+        const add = Math.min(len - 1, i + r + 1) * 3
+        const sub = Math.max(0, i - r) * 3
+        sr += tmp[add] - tmp[sub]
+        sg += tmp[add + 1] - tmp[sub + 1]
+        sb += tmp[add + 2] - tmp[sub + 2]
+      }
+    }
+  }
+  pass(w, h, (y, x) => (y * w + x) * 4)
+  pass(h, w, (x, y) => (y * w + x) * 4)
+}
+
 /**
  * 单本模式的背景图：把封面缩成很小的一张（约 36×54），再用 CSS 放大铺满——缩小本身就是最便宜的模糊，
  * 不用在整屏上跑实时模糊滤镜。没有封面的书用生成封面的颜色做一张渐变。
@@ -173,8 +218,18 @@ export async function coverBackdrop(hash: string, hasCover: boolean): Promise<st
       const img = new Image()
       img.src = url
       await img.decode()
-      ctx.filter = 'blur(7px) saturate(1.35)'
+      // 不用 ctx.filter：iOS 的 WebKit 不支持画布滤镜，会直接把没模糊的小图放大成马赛克。
+      // 自己在 96×144 的像素上做提纯 + 模糊，所有平台效果一致，只要一两毫秒
+      ctx.imageSmoothingEnabled = true
+      ctx.imageSmoothingQuality = 'high'
+      // 透明底的封面：先铺一层底色，否则存成 JPEG 时透明处变成黑块
+      ctx.fillStyle = genColors(hash)[1]
+      ctx.fillRect(0, 0, 96, 144)
       ctx.drawImage(img, -14, -14, 124, 172)
+      const data = ctx.getImageData(0, 0, 96, 144)
+      saturate(data.data, 1.35)
+      for (let i = 0; i < 3; i++) boxBlur(data.data, 96, 144, 6)
+      ctx.putImageData(data, 0, 0)
       drawn = true
     } catch {
       /* 画不出来就用生成封面的颜色 */
@@ -189,8 +244,11 @@ export async function coverBackdrop(hash: string, hasCover: boolean): Promise<st
     ctx.fillRect(0, 0, 96, 144)
   }
   const out = c.toDataURL('image/jpeg', 0.85)
-  if (backdropCache.size > 200) backdropCache.clear()
-  backdropCache.set(hash, out)
+  // 有封面却没画出来（多半是正在换封面、旧图已作废）：这次先用渐变，但不记住，下次重画
+  if (drawn || !hasCover) {
+    if (backdropCache.size > 200) backdropCache.clear()
+    backdropCache.set(hash, out)
+  }
   return out
 }
 

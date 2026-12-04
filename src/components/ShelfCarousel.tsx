@@ -1,4 +1,5 @@
 import { createPortal } from 'react-dom'
+import type { CSSProperties } from 'react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { BookRecord } from '../lib/types'
 import { formatDuration } from '../lib/hooks'
@@ -209,6 +210,72 @@ export default function ShelfCarousel({ books, selecting, selected, onOpen, onTo
     return () => window.removeEventListener('resize', onResize)
   }, [books, paint])
 
+  // 单本模式的封面宽度：用 JS 量出轮播区域的宽高来算（和 CSS 的容器查询公式相同）。
+  // iOS 的 WebKit 有时算不出这个弹性容器的高度，容器查询单位变成 0，封面就缩成最小的 130px。
+  // 高度不依赖弹性布局的结果：从轮播区域顶部量到整页内容区的底部（.page 的高度是确定的）
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const info = useStore(s => s.settings.shelfInfo ?? 'full')
+  /** 封面下方信息区的高度：书名与进度 / 只有书名 / 只有封面 */
+  const infoH = info === 'full' ? 118 : info === 'title' ? 60 : 0
+  const latest = useRef({ books, paint })
+  latest.current = { books, paint }
+  useLayoutEffect(() => {
+    const wrap = wrapRef.current
+    const page = wrap?.closest<HTMLElement>('.shelf-single')
+    if (!wrap || !page || typeof ResizeObserver === 'undefined') return
+    // 和 styles-060.css 里的 @media (max-height: 560px) 一致：屏幕很矮时 CSS 改成固定宽度、允许滚动
+    const low = window.matchMedia('(max-height: 560px)')
+    let last = -1
+    const apply = () => {
+      // 宽度为 0：书架页暂时隐藏（切到别的标签页、正在读书），保留上一次的值，免得回来时先缩一下
+      const w = wrap.clientWidth
+      if (!w) return
+      let cw = 0
+      if (!low.matches) {
+        // 矮屏时可能把页面滚下去过：转回竖屏后回到顶部，否则标题栏卡在屏外、量出来的高度也偏大
+        if (page.scrollTop) page.scrollTop = 0
+        const pr = page.getBoundingClientRect()
+        // 切换页面的缩放动画进行中时 rect 带着缩放：换算回布局尺寸
+        const scale = page.clientHeight ? pr.height / page.offsetHeight || 1 : 1
+        // 多选时 .page-inner 底部会给浮动的多选栏留出位置：一起扣掉
+        const inner = wrap.parentElement
+        const pad = (parseFloat(getComputedStyle(page).paddingBottom) || 0) + (inner ? parseFloat(getComputedStyle(inner).paddingBottom) || 0 : 0)
+        const h = page.clientHeight - pad - (wrap.getBoundingClientRect().top - pr.top) / scale
+        if (h <= 0) return
+        cw = Math.round(Math.max(130, Math.min(w * 0.88, (h - 60 - infoH) / 1.5, 460)))
+      }
+      if (cw === last) return
+      last = cw
+      if (cw) wrap.style.setProperty('--cw-js', `${cw}px`)
+      else wrap.style.removeProperty('--cw-js')
+      // 封面宽度变了，每本占的宽度也变了：回到原来那本并重画
+      const el = ref.current
+      const list = latest.current.books
+      const want = centerHash.current ? list.findIndex(b => b.hash === centerHash.current) : -1
+      const idx = want >= 0 ? want : activeRef.current
+      if (el) el.scrollLeft = idx * step()
+      latest.current.paint(true)
+    }
+    applyCw.current = apply
+    apply()
+    const ro = new ResizeObserver(apply)
+    ro.observe(wrap)
+    ro.observe(page)
+    const head = page.querySelector('.shelf-head')
+    if (head) ro.observe(head)
+    // 退出多选后多选栏晚一点才卸载，.page-inner 的底部留白那时才去掉
+    if (wrap.parentElement) ro.observe(wrap.parentElement)
+    low.addEventListener?.('change', apply)
+    return () => {
+      ro.disconnect()
+      low.removeEventListener?.('change', apply)
+      applyCw.current = undefined
+    }
+  }, [infoH])
+  // 轮播上方的东西变了（分类条出现/消失、多选栏、副标题）不一定触发上面的尺寸监听：每次渲染后再核对一次（没变就什么都不做）
+  const applyCw = useRef<(() => void) | undefined>(undefined)
+  useLayoutEffect(() => applyCw.current?.())
+
   // 提前把左右几本的封面准备好：滑过去时封面已经在了，不会先看到一块灰底
   useEffect(() => {
     let idleId = 0
@@ -263,7 +330,8 @@ export default function ShelfCarousel({ books, selecting, selected, onOpen, onTo
   // 氛围光：取当前这本书封面的主色，两层交替淡入淡出，换书时颜色柔和过渡
   const [glow, setGlow] = useState<[string, string, 0 | 1]>(['transparent', 'transparent', 0])
   useEffect(() => {
-    if (!rec) return
+    // 开着封面背景时氛围光是隐藏的：不用取色
+    if (!rec || backdropOn) return
     let alive = true
     // 封面图可能还没加载好：稍等一下再取色
     const t = setTimeout(() => {
@@ -276,10 +344,10 @@ export default function ShelfCarousel({ books, selecting, selected, onOpen, onTo
       alive = false
       clearTimeout(t)
     }
-  }, [rec?.hash, rec?.coverRev, rec?.hasCover])
+  }, [rec?.hash, rec?.coverRev, rec?.hasCover, backdropOn])
 
   return (
-    <div className="carousel-wrap">
+    <div className={`carousel-wrap info-${info}`} ref={wrapRef} style={{ '--info-h': `${infoH}px` } as CSSProperties}>
       {backdropOn &&
         backdropHost &&
         createPortal(
@@ -312,18 +380,23 @@ export default function ShelfCarousel({ books, selecting, selected, onOpen, onTo
         <div className="carousel-info">
           {/* 换书时这一块整体轻轻亮起来一下（不位移、不先消失），所以用书的标识做 key */}
           <div className="carousel-info-in" key={rec.hash}>
-            <h2 className="serif">{rec.title}</h2>
-            <div className="carousel-meta">
-              {rec.author || (rec.format === 'txt' ? 'TXT' : tr('佚名'))}
-              {readMs > 60_000 && ` · ${tr('已读 {time}', { time: formatDuration(readMs) })}`}
-            </div>
-            <div className="carousel-progress">
-              <div className="progress-line">
-                <i style={{ width: `${pct}%` }} />
-              </div>
-              <span>{rec.progress ? `${pct}%` : tr('未读')}</span>
-            </div>
-            <div className="carousel-chapter">{rec.progress?.chapter ? tr('读到 {chapter}', { chapter: rec.progress.chapter }) : ' '}</div>
+            {/* 设置“封面下方显示”：书名与进度 / 只有书名 / 只有封面 */}
+            {info !== 'cover' && <h2 className="serif">{rec.title}</h2>}
+            {info === 'full' && (
+              <>
+                <div className="carousel-meta">
+                  {rec.author || (rec.format === 'txt' ? 'TXT' : tr('佚名'))}
+                  {readMs > 60_000 && ` · ${tr('已读 {time}', { time: formatDuration(readMs) })}`}
+                </div>
+                <div className="carousel-progress">
+                  <div className="progress-line">
+                    <i style={{ width: `${pct}%` }} />
+                  </div>
+                  <span>{rec.progress ? `${pct}%` : tr('未读')}</span>
+                </div>
+                <div className="carousel-chapter">{rec.progress?.chapter ? tr('读到 {chapter}', { chapter: rec.progress.chapter }) : ' '}</div>
+              </>
+            )}
           </div>
           {!selecting && (
             <button className="btn primary carousel-open" onClick={() => onOpen(rec)}>

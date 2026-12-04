@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useStore } from '../lib/store'
 import { formatTime } from '../lib/hooks'
 import { DAV_PRESETS } from '../lib/sync'
@@ -21,6 +21,8 @@ export default function SyncPage() {
   const [testOk, setTestOk] = useState<boolean | null>(null)
   const [showPwd, setShowPwd] = useState(false)
   const [loggingIn, setLoggingIn] = useState(false)
+  /** 取消后又重新登录：旧的那次结束时不能把新的“登录中”状态清掉 */
+  const loginReq = useRef(0)
   const od = sync.provider === 'onedrive'
   const configured = od ? !!(sync.odClientId && sync.odRefresh) : !!(sync.url && sync.username && sync.password)
   const preset = DAV_PRESETS.find(p => sync.url.replace(/\/+$/, '') === p.url.replace(/\/+$/, ''))
@@ -117,7 +119,14 @@ export default function SyncPage() {
                 </div>
                 <div className="btn-row" style={{ marginTop: 6 }}>
                   {loggingIn ? (
-                    <button className="btn" onClick={() => useStore.getState().cancelOneDriveLogin()}>
+                    <button
+                      className="btn"
+                      onClick={() => {
+                        loginReq.current++
+                        useStore.getState().cancelOneDriveLogin()
+                        setLoggingIn(false)
+                      }}
+                    >
                       {tr('取消登录')}
                     </button>
                   ) : sync.odRefresh ? (
@@ -130,9 +139,10 @@ export default function SyncPage() {
                       className="btn primary"
                       disabled={!sync.odClientId || loggingIn}
                       onClick={async () => {
+                        const my = ++loginReq.current
                         setLoggingIn(true)
                         await useStore.getState().loginOneDrive(sync.odClientId ?? '')
-                        setLoggingIn(false)
+                        if (my === loginReq.current) setLoggingIn(false)
                       }}
                     >
                       {loggingIn ? tr('在浏览器里登录…') : tr('登录 OneDrive')}

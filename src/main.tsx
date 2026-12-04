@@ -1,3 +1,5 @@
+// 必须最先加载：iOS 上补齐非安全上下文缺的 crypto 接口
+import './lib/compat'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App'

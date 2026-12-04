@@ -1,0 +1,71 @@
+# 在 GitHub 的 macOS 机器上编译 iOS 版，产出未签名的 Readly-ios-unsigned.ipa
+# 安装：下载后在 Windows 上用 Sideloadly + 自己的 Apple ID 签名装到 iPhone（免费账号 7 天后需重签）
+# iOS 工程（src-tauri/gen/apple）只能在 macOS 上生成，所以每次都在这里现生成，不进仓库
+name: iOS build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ios]
+
+jobs:
+  build:
+    runs-on: macos-latest
+    permissions:
+      contents: write # 要能看到草稿 Release 里的字体
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: 安装依赖
+        run: npm ci
+
+      # 字体不进开源仓库：放在一个草稿 Release（外人看不到）里，编译时下载
+      - name: 下载字体
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eo pipefail
+          id=$(gh api "repos/${{ github.repository }}/releases" --jq '.[] | select(.draft and (.name | startswith("iOS 编译用资源"))) | .assets[] | select(.name == "readly-fonts.zip") | .id' | head -1)
+          test -n "$id" || { echo "::error::找不到草稿 Release 里的 readly-fonts.zip"; exit 1; }
+          gh api -H "Accept: application/octet-stream" "repos/${{ github.repository }}/releases/assets/$id" > fonts.zip
+          unzip -o fonts.zip -d public/fonts
+          ls -l public/fonts
+
+      - name: 生成 iOS 工程
+        run: |
+          set -eo pipefail
+          npx tauri ios init --ci
+          # 换成 Readly 自己的图标（init 用的是模板图标）
+          ICONSET=src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset
+          cp src-tauri/icons/ios/*.png "$ICONSET/"
+          python3 -c "import json,os,sys; d='$ICONSET'; miss=[i['filename'] for i in json.load(open(d+'/Contents.json'))['images'] if i.get('filename') and not os.path.exists(os.path.join(d,i['filename']))]; print('missing icons:', miss); sys.exit(1 if miss else 0)"
+          ls src-tauri/gen/apple
+
+      # 不能直接调 xcodebuild：工程里的“Build Rust Code”步骤要靠 tauri ios build 在旁边提供参数
+      - name: 编译并打包（不签名）
+        run: |
+          set -eo pipefail
+          npx tauri ios build --ci --no-sign --target aarch64
+          IPA=$(find src-tauri/gen/apple/build -name '*.ipa' | head -1)
+          cp "$IPA" Readly-ios-unsigned.ipa
+          ls -lh Readly-ios-unsigned.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Readly-ios-unsigned
+          path: Readly-ios-unsigned.ipa
+          retention-days: 30

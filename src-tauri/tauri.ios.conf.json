@@ -1,0 +1,21 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "fileAssociations": [
+      {
+        "ext": ["epub"],
+        "contentTypes": ["org.idpf.epub-container", "org.idpf.epub-folder"],
+        "name": "EPUB 电子书",
+        "role": "Viewer",
+        "rank": "Alternate"
+      },
+      {
+        "ext": ["txt"],
+        "contentTypes": ["public.plain-text"],
+        "name": "TXT 文本",
+        "role": "Viewer",
+        "rank": "Alternate"
+      }
+    ]
+  }
+}

@@ -3,8 +3,11 @@ import { readJSON, writeJSON } from './storage'
 export type DeviceClass = 'desktop' | 'mobile'
 
 /** 手机与电脑分开同步外观设置 */
-export const deviceClass: DeviceClass = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) ? 'mobile' : 'desktop'
+export const deviceClass: DeviceClass =
+  /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1) ? 'mobile' : 'desktop'
 export const isAndroid = /Android/i.test(navigator.userAgent)
+/** iPhone / iPad（iPadOS 的 UA 伪装成 Mac，用触点数区分） */
+export const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
 
 export interface DeviceInfo {
   id: string

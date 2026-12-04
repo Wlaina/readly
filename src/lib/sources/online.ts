@@ -222,10 +222,14 @@ export function loadOnline(): Promise<void> {
 
 let saveTimer: ReturnType<typeof setTimeout> | undefined
 let saving: Promise<void> = Promise.resolve()
+/** 有没写盘的改动：切到后台时只在有改动时才写（没用过在线书库就什么都不做） */
+let unsaved = false
 
 function persist(now = false) {
   clearTimeout(saveTimer)
+  unsaved = true
   const run = () => {
+    unsaved = false
     const books = Object.values(useOnline.getState().books)
     const data: OnlineFile = { version: 1, books }
     // 去掉 prev.ref（对象引用，存进去会层层重复）
@@ -240,6 +244,7 @@ function persist(now = false) {
 
 /** 立刻把还没写盘的改动写下去（离开阅读页时调用） */
 export function flushOnline() {
+  if (!unsaved) return saving
   return persist(true)
 }
 

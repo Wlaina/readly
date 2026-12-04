@@ -148,9 +148,11 @@ interface State {
   writeBookToFolder: (hash: string, bytes: Uint8Array) => Promise<void>
   updateSettings: (fn: (s: Settings) => Settings) => void
   updateSync: (patch: Partial<SyncConfig>) => void
-  testSync: () => Promise<boolean>
+  /** 测试连接；cfg：用这份临时配置测（不改现有的同步设置） */
+  testSync: (cfg?: SyncConfig) => Promise<boolean>
   /** 登录 OneDrive（打开浏览器，等你登录完回来），成功后改用 OneDrive 同步 */
-  loginOneDrive: (clientId: string) => Promise<boolean>
+  /** true 成功，false 失败，null 被取消（或被新的登录取代） */
+  loginOneDrive: (clientId: string) => Promise<boolean | null>
   cancelOneDriveLogin: () => void
   /** 退出 OneDrive 登录（本机的书和记录都不动） */
   logoutOneDrive: () => void
@@ -186,6 +188,8 @@ let deferredHeavy = false
 /** 正在进行的全量同步任务 */
 let currentSyncTask: string | null = null
 let lastFolderScan = 0
+/** OneDrive 登录的代数：取消或重新发起后，旧的那次结果作废 */
+let odLoginGen = 0
 /** 电脑上 OneDrive 客户端同步的本地文件夹（例如 D:\OneDrive）；OneDrive 同步时，这里面的书直接用 OneDrive 上的那份 */
 let oneDriveRoot: string | null = null
 
@@ -351,9 +355,9 @@ export const useStore = create<State>((set, get) => {
     return next
   }
 
-  const engine = () =>
+  const engine = (cfg: SyncConfig = get().sync) =>
     new SyncEngine(
-      get().sync,
+      cfg,
       {
         getLibrary: () => get().library,
         saveBooks: putBooks,
@@ -431,7 +435,8 @@ export const useStore = create<State>((set, get) => {
   const scheduleAuto = () => {
     clearInterval(autoTimer)
     const min = get().sync.interval
-    if (canSync() && min > 0) autoTimer = setInterval(() => get().runSync(), min * 60_000)
+    // 在后台（手机切走、电脑最小化）时不跑：回到前台超过一分钟会立刻同步一次
+    if (canSync() && min > 0) autoTimer = setInterval(() => !document.hidden && get().runSync(), min * 60_000)
     watchOneDrive()
   }
 
@@ -448,7 +453,7 @@ export const useStore = create<State>((set, get) => {
     const dir = `${oneDriveRoot.replace(/[\\/]+$/, '')}\\${s.root.split('/').filter(Boolean).join('\\')}\\devices`
     watchedAt = 0
     watchTimer = setInterval(async () => {
-      if (get().reading || syncing) return
+      if (get().reading || syncing || document.hidden) return
       const t = await import('@tauri-apps/api/core')
         .then(m => m.invoke<number>('dir_mtime', { path: dir }))
         .catch(() => 0)
@@ -516,7 +521,7 @@ export const useStore = create<State>((set, get) => {
       scheduleAuto()
       // 书籍文件夹：启动后扫一次，之后每 2 分钟扫一次（阅读时不打扰）
       if (folders.length) setTimeout(() => get().scanFolders(), 2500)
-      setInterval(() => !get().reading && get().scanFolders(), 120_000)
+      setInterval(() => !get().reading && !document.hidden && get().scanFolders(), 120_000)
       // 切回应用时同步（手机从后台回来、电脑切换窗口）
       let lastVisible = Date.now()
       document.addEventListener('visibilitychange', () => {
@@ -1199,9 +1204,16 @@ export const useStore = create<State>((set, get) => {
     async loginOneDrive(clientId) {
       const id = clientId.trim()
       if (!id) return false
+      const gen = ++odLoginGen
+      // iOS：用户自己关掉应用内浏览器 = 取消登录（和点“取消登录”一样，不当成失败）
+      const w = window as unknown as { __readlySafariClosed?: () => void }
+      const onClose = () => gen === odLoginGen && get().cancelOneDriveLogin()
+      w.__readlySafariClosed = onClose
       try {
         log(tr('正在打开浏览器登录 OneDrive…'))
         const r = await loginOneDrive(id, url => openUrl(url))
+        // 等待期间被取消或又发起了新的登录：这次的结果不算数
+        if (gen !== odLoginGen) return null
         get().updateSync({
           provider: 'onedrive',
           odClientId: id,
@@ -1215,14 +1227,19 @@ export const useStore = create<State>((set, get) => {
         setTimeout(() => get().runSync(), 300)
         return true
       } catch (e) {
+        // 主动取消的不算失败：不弹提示
+        if (gen !== odLoginGen) return null
         log(tr('OneDrive 登录失败：{e}', { e: e instanceof Error ? e.message : String(e) }))
         get().showToast(tr('OneDrive 登录失败：{e}', { e: e instanceof Error ? e.message : String(e) }))
         bringToFront()
         return false
+      } finally {
+        if (w.__readlySafariClosed === onClose) w.__readlySafariClosed = undefined
       }
     },
 
     cancelOneDriveLogin() {
+      odLoginGen++
       void cancelOneDriveLogin()
     },
 
@@ -1231,10 +1248,10 @@ export const useStore = create<State>((set, get) => {
       log(tr('已退出 OneDrive'))
     },
 
-    async testSync() {
+    async testSync(cfg) {
       try {
         log(tr('测试连接…'))
-        await engine().test()
+        await engine(cfg).test()
         log(tr('连接成功'))
         return true
       } catch (e) {

@@ -13,7 +13,7 @@ import {
   type StatusZone,
 } from '../lib/settings'
 import { BOOK_FONT, BUILTIN_FONTS, customFontOptions } from '../lib/fonts'
-import { isAndroid } from '../lib/device'
+import { isAndroid, isIOS } from '../lib/device'
 import { hasNativeBrightness } from '../lib/native'
 import { Row, Segmented, Stepper, Toggle } from './ui'
 import { tr } from '../lib/i18n'
@@ -283,9 +283,12 @@ export function BehaviorControls() {
           <Segmented value={b.tapMode} options={[['sides', tr('左上页 右下页')], ['next', tr('两侧都下一页')]]} onChange={v => set({ tapMode: v })} />
         </Row>
       )}
-      <Row label={tr('鼠标滚轮翻页')} hint={tr('分页模式下滚动滚轮即翻页')}>
-        <Toggle on={b.wheelTurn} onChange={v => set({ wheelTurn: v })} />
-      </Row>
+      {/* 手机上没有鼠标：鼠标相关的设置只在电脑和平板上出现 */}
+      {!isAndroid && !isIOS && (
+        <Row label={tr('鼠标滚轮翻页')} hint={tr('分页模式下滚动滚轮即翻页')}>
+          <Toggle on={b.wheelTurn} onChange={v => set({ wheelTurn: v })} />
+        </Row>
+      )}
       <Row label={tr('页眉页脚')} hint={tr('阅读时在页面上下显示的信息')}>
         <Toggle on={b.showStatusBar} onChange={v => set({ showStatusBar: v })} />
       </Row>
@@ -293,17 +296,17 @@ export function BehaviorControls() {
       <Row label={tr('工具栏显示进度滑块')} hint={tr('在阅读工具栏里显示可拖动的全书进度条；关闭后用目录和章节切换，不容易误触')}>
         <Toggle on={!!b.showSlider} onChange={v => set({ showSlider: v })} />
       </Row>
-      {isAndroid && (
+      {(isAndroid || isIOS) && (
         <Row label={tr('沉浸阅读')} hint={tr('阅读时隐藏状态栏和底部小白条，从屏幕边缘滑动可临时唤出')}>
           <Toggle on={b.immersive} onChange={v => set({ immersive: v })} />
         </Row>
       )}
-      {isAndroid && (
+      {(isAndroid || isIOS) && (
         <Row label={tr('音量键翻页')} hint={tr('阅读时音量减翻到下一页、音量加翻到上一页；离开阅读页后恢复调节音量')}>
           <Toggle on={!!b.volumeKeys} onChange={v => set({ volumeKeys: v })} />
         </Row>
       )}
-      {!isAndroid && (
+      {!isAndroid && !isIOS && (
         <Row label={tr('自动隐藏鼠标')}>
           <Toggle on={b.autoHideCursor} onChange={v => set({ autoHideCursor: v })} />
         </Row>

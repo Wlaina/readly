@@ -3,6 +3,8 @@
  * Windows：首次启动从命令行参数读取，已运行时由 single-instance 插件转发。
  */
 import { isTauri } from './storage'
+import { gzipSync } from 'fflate'
+import { bytesToBase64, iosCall, iosFire, isIOSApp } from './ios'
 
 const basename = (p: string) => p.split(/[\\/]/).pop() ?? p
 
@@ -78,6 +80,7 @@ const android = (): AndroidBridge | undefined => (window as any).ReadlyAndroid
 
 /** 阅读时隐藏状态栏与底部手势条（上滑边缘可临时唤出） */
 export function setImmersive(on: boolean) {
+  if (isIOSApp) return iosFire('setBars', { hidden: on })
   try {
     android()?.setImmersive(on)
   } catch (e) {
@@ -87,6 +90,7 @@ export function setImmersive(on: boolean) {
 
 /** 让系统栏图标颜色跟随深浅色 */
 export function setSystemBarsDark(dark: boolean) {
+  if (isIOSApp) return iosFire('setBars', { dark })
   try {
     android()?.setSystemBarsDark(dark)
   } catch (e) {
@@ -96,6 +100,7 @@ export function setSystemBarsDark(dark: boolean) {
 
 /** 记住界面主题模式：下次冷启动时原生层据此决定底色（跟随系统时看系统此刻的深浅色） */
 export function setNativeThemeMode(mode: 'system' | 'light' | 'dark') {
+  if (isIOSApp) return iosFire('setThemeMode', { value: mode })
   try {
     android()?.setThemeMode?.(mode)
   } catch (e) {
@@ -141,11 +146,14 @@ export function nativeSystemDark(): boolean | null {
 let hapticsOn = true
 export const setHaptics = (on: boolean) => (hapticsOn = on)
 export function haptic(ms = 10) {
-  if (hapticsOn) navigator.vibrate?.(ms)
+  if (!hapticsOn) return
+  if (isIOSApp) return iosFire('haptic', { style: ms >= 20 ? 'medium' : 'light' })
+  navigator.vibrate?.(ms)
 }
 
 /** 阅读时保持屏幕常亮（安卓；其他平台忽略） */
 export function setKeepScreenOn(on: boolean) {
+  if (isIOSApp) return iosFire('setKeepScreenOn', { on })
   try {
     android()?.setKeepScreenOn?.(on)
   } catch (e) {
@@ -170,6 +178,7 @@ type Bridge2 = {
 const bridge2 = (): Bridge2 | undefined => (window as any).ReadlyAndroid
 
 export function setVolumeKeys(on: boolean) {
+  if (isIOSApp) return iosFire('setVolumeKeys', { on })
   try {
     bridge2()?.setVolumeKeys?.(on)
   } catch (e) {
@@ -182,6 +191,19 @@ export function setVolumeKeys(on: boolean) {
  * 返回 true 表示原生端已接手；其他平台返回 false，由调用方走普通上传。
  */
 export function backgroundPut(url: string, auth: string, json: string): boolean {
+  // 没有可用的令牌（OneDrive 的访问令牌过期或还没取过）：交给普通上传，它会先续期
+  if (!auth) return false
+  if (isIOSApp) {
+    try {
+      // iOS：在这里压缩好交给原生（切到后台后网页很快会被挂起，原生端申请后台时间传完）
+      const body = bytesToBase64(gzipSync(new TextEncoder().encode(json)))
+      iosFire('backgroundPut', { url, auth, body })
+      return true
+    } catch (e) {
+      console.warn('后台上传失败', e)
+      return false
+    }
+  }
   try {
     return bridge2()?.backgroundPut?.(url, auth, json) === true
   } catch (e) {
@@ -191,10 +213,11 @@ export function backgroundPut(url: string, auth: string, json: string): boolean 
 }
 
 /** 安卓能否直接调节屏幕亮度（只影响 Readly 自己的窗口）；其他平台用遮罩调暗 */
-export const hasNativeBrightness = () => typeof bridge2()?.setBrightness === 'function'
+export const hasNativeBrightness = () => isIOSApp || typeof bridge2()?.setBrightness === 'function'
 
 /** 设置窗口亮度：0.02 ~ 1；传 -1 恢复跟随系统 */
 export function setNativeBrightness(v: number) {
+  if (isIOSApp) return iosFire('setBrightness', { value: v })
   try {
     bridge2()?.setBrightness?.(v)
   } catch (e) {
@@ -250,6 +273,7 @@ export function exitReasons(): string[] {
 }
 
 export function shareFile(path: string, mime: string, title: string) {
+  if (isIOSApp) return iosFire('shareFile', { path, mime, title })
   bridge2()?.shareFile?.(path, mime, title)
 }
 
@@ -258,7 +282,8 @@ export const androidBridge = bridge2
 /** 用系统默认浏览器打开网址：Windows 走 Rust，安卓走原生桥，浏览器开发模式直接新开标签页 */
 export async function openUrl(url: string) {
   if (!/^https?:\/\//.test(url)) return
-  if (isWindowsApp) {
+  if (isIOSApp) await iosCall('openUrl', { url })
+  else if (isWindowsApp) {
     const { invoke } = await import('@tauri-apps/api/core')
     await invoke('open_url', { url })
   } else if (bridge2()?.openUrl) bridge2()!.openUrl!(url)
@@ -268,6 +293,7 @@ export async function openUrl(url: string) {
 /** 把 Readly 切回前台（在浏览器里登录完 OneDrive 之后） */
 export async function bringToFront() {
   try {
+    if (isIOSApp) return void (await iosCall('bringToFront'))
     if (bridge2()?.bringToFront) return bridge2()!.bringToFront!()
     if (isWindowsApp) {
       const { getCurrentWindow } = await import('@tauri-apps/api/window')

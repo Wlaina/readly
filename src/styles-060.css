@@ -106,16 +106,18 @@
 .shelf-single .cat-bar { margin-bottom: 6px; }
 .shelf-single .empty { flex: none; }
 .shelf-single .carousel-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; container-type: size; }
-.shelf-single .carousel-wrap > * { --cw: max(130px, min(88cqw, calc((100cqh - 178px) / 1.5), 460px)); }
+.shelf-single .carousel-wrap > * { --cw: var(--cw-js, max(130px, min(88cqw, calc((100cqh - 60px - var(--info-h, 118px)) / 1.5), 460px))); }
 .shelf-single .carousel { flex: none; padding-top: 6px; padding-bottom: 6px; }
 :root.nav-side .shelf-single { padding-bottom: 28px; }
 /* 一次只滑一本：甩得再快也停在相邻的那本，不会一下子飞出去好几本 */
 .carousel-item { scroll-snap-stop: always; }
 .carousel-item.far { visibility: hidden; content-visibility: hidden; }
 .carousel-info { flex: none; padding-top: 6px; width: 100%; }
-.carousel-info-in { height: 118px; display: flex; flex-direction: column; justify-content: center; animation: info-in .32s cubic-bezier(.2, .8, .2, 1) both; }
+.carousel-info-in { height: var(--info-h, 118px); display: flex; flex-direction: column; justify-content: center; animation: info-in .32s cubic-bezier(.2, .8, .2, 1) both; }
 @keyframes info-in { from { opacity: 0; transform: translate3d(0, 6px, 0); } }
 .carousel-info h2 { font-size: 20px; line-height: 1.35; margin: 0 0 2px; }
+/* 只有书名：最多两行，正好放进 60px */
+.carousel-wrap.info-title .carousel-info h2 { margin: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .carousel-meta { line-height: 1.45; }
 .carousel-progress { margin: 5px auto 1px; width: 100%; }
 .carousel-chapter { line-height: 1.5; }
@@ -174,7 +176,9 @@
   flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
   margin: 0 -16px; padding: 4px 16px calc(var(--dock-h) + var(--safe-bottom) + 28px);
 }
-.settings-body { animation: none; will-change: transform; }
+/* 不常驻合成层：iOS 的 WebKit 会把卡片阴影按图层边界裁成一条直边（卡片底下出现一块方形残影）。
+   切换分栏的动画期间浏览器会自己提层；底部留出阴影的位置，动画中也不会被裁 */
+.settings-body { animation: none; padding-bottom: 24px; margin-bottom: -24px; }
 .settings-body.from-right { animation: set-in-r .3s cubic-bezier(.2, .8, .2, 1) both; }
 .settings-body.from-left { animation: set-in-l .3s cubic-bezier(.2, .8, .2, 1) both; }
 @keyframes set-in-r { from { opacity: 0; transform: translate3d(30px, 0, 0); } }
@@ -230,6 +234,7 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 50%; }
 .onb-preview { border-radius: 14px; padding: 14px 16px; font-family: var(--font-serif); border: 1px solid var(--border); transition: background .3s, color .3s; }
 .onb-sync-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .onb-err { color: var(--error); font-size: 12.5px; }
+.onb-hint { display: block; margin-top: -4px; font-size: 12px; line-height: 1.5; color: var(--muted); }
 .onb-nav { display: flex; justify-content: space-between; gap: 10px; margin-top: 4px; }
 
 /* ============ 0.7.0 ============ */
@@ -307,7 +312,7 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 50%; }
 .carousel-backdrop { position: fixed; inset: 0; z-index: -1; pointer-events: none; overflow: hidden; }
 .carousel-backdrop i {
   position: absolute; inset: -12%; background-size: cover; background-position: center;
-  /* 背景图本身只有 36×54 像素，放大就是天然的模糊；再加一点点滤镜抹掉马赛克感（静态图层，只画一次） */
+  /* 背景图是一张 96×144 的已模糊小图（covers.ts 里算好），放大铺满；页面上不跑实时滤镜 */
   transform: scale(1.08); transition: opacity .7s ease;
 }
 .carousel-backdrop::after {

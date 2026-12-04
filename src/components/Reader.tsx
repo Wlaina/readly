@@ -34,6 +34,7 @@ import {
   IconType,
 } from './icons'
 import { tr } from '../lib/i18n'
+import { copyText } from '../lib/compat'
 
 interface Loc {
   fraction: number
@@ -660,11 +661,15 @@ export default function Reader({ hash, closing = false }: { hash: string; closin
   const [brightPreview, setBrightPreview] = useState<number | null>(null)
   const brightness = brightPreview ?? reading.brightness ?? -1
   const nativeBright = hasNativeBrightness()
+  // 拖动时只设新值；离开阅读页（或关掉原生亮度）时才恢复系统亮度。
+  // 不能每次变化都先恢复再设：拖动时屏幕会一闪一闪，异步调用乱序时松手后还可能被恢复成系统亮度
+  useEffect(() => {
+    if (nativeBright && !closing) setNativeBrightness(brightness)
+  }, [nativeBright, brightness, closing])
   useEffect(() => {
     if (!nativeBright || closing) return
-    setNativeBrightness(brightness)
     return () => setNativeBrightness(-1)
-  }, [nativeBright, brightness, closing])
+  }, [nativeBright, closing])
 
   /* 事件处理器读取最新状态，不触发重渲染 */
   const live = useRef({ chrome, panel, behavior, closing })
@@ -1451,7 +1456,7 @@ export default function Reader({ hash, closing = false }: { hash: string; closin
             closeSel()
           }}
           onCopy={() => {
-            navigator.clipboard?.writeText(sel.text).then(
+            copyText(sel.text).then(
               () => useStore.getState().showToast(tr('已复制')),
               () => {},
             )

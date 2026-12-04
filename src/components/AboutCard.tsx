@@ -3,7 +3,7 @@ import { useStore } from '../lib/store'
 import { tr } from '../lib/i18n'
 import { checkForUpdate, installUpdate, RELEASES_PAGE, updateSupported, useUpdate } from '../lib/updater'
 import { buildReport, exportReport } from '../lib/diag'
-import { deviceClass, isAndroid } from '../lib/device'
+import { deviceClass, isAndroid, isIOS } from '../lib/device'
 import { isTauri } from '../lib/storage'
 import { Card, Row, Toggle } from './ui'
 import { openUrl } from '../lib/native'
@@ -28,7 +28,7 @@ const SHORTCUTS: [string, string][] = [
 export default function AboutCard() {
   const settings = useStore(s => s.settings)
   const up = useUpdate()
-  const [version, setVersion] = useState('0.12.1')
+  const [version, setVersion] = useState('0.13.0')
   const [exporting, setExporting] = useState(false)
   useEffect(() => {
     if (!isTauri) return
@@ -63,7 +63,7 @@ export default function AboutCard() {
       }
       const text = buildReport({
         版本: version,
-        平台: `${deviceClass}${isAndroid ? ' / Android' : ''}`,
+        平台: `${deviceClass}${isAndroid ? ' / Android' : isIOS ? ' / iOS' : ''}`,
         语言: settings.lang,
         界面: { appTheme: settings.appTheme, motion: settings.motion, glass: settings.glass, monet: settings.monet, shelfColumns: settings.shelfColumns },
         阅读: { theme: settings.reading.theme, font: settings.reading.font, fontSize: settings.reading.fontSize, flow: settings.behavior.flow, animated: settings.behavior.animated },
@@ -121,7 +121,7 @@ export default function AboutCard() {
         </Row>
         <Row label={tr('诊断日志')} hint={tr('遇到问题时导出发给开发者；不包含密码、账号等敏感信息')}>
           <button className="btn" disabled={exporting} onClick={exportDiag}>
-            {isAndroid ? tr('导出并分享') : tr('导出')}
+            {isAndroid || isIOS ? tr('导出并分享') : tr('导出')}
           </button>
         </Row>
         <Row label={tr('渲染引擎')}>

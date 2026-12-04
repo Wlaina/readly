@@ -4,7 +4,7 @@
  * 电脑端：Rust 的 browser_load（隐藏的 WebView2 窗口）；安卓端：MainActivity 的 SourceBrowser（系统 WebView）。
  */
 import { isTauri } from '../storage'
-import { isAndroid } from '../device'
+import { isAndroid, isIOS } from '../device'
 
 export interface LoadedPage {
   url: string
@@ -14,7 +14,8 @@ export interface LoadedPage {
 }
 
 const bridge = () => (window as any).ReadlyAndroid
-export const browserSupported = isTauri && (!isAndroid || !!bridge()?.browserLoad)
+/* iOS 暂未实现隐藏浏览器（Rust 端 mobile 下只返回 unsupported） */
+export const browserSupported = isTauri && !isIOS && (!isAndroid || !!bridge()?.browserLoad)
 
 /** 同时最多几个隐藏网页（下载时并行抓几章）；与 Rust / Kotlin 里的 SLOTS 一致 */
 export const BROWSER_SLOTS = 3

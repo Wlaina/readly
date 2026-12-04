@@ -89,7 +89,7 @@ export default function TransferPanel() {
   const [now, setNow] = useState(Date.now())
   useEffect(() => {
     if (!running.length) return
-    const id = setInterval(() => setNow(Date.now()), 1000)
+    const id = setInterval(() => !document.hidden && setNow(Date.now()), 1000)
     return () => clearInterval(id)
   }, [running.length])
 

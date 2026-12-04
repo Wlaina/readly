@@ -1,4 +1,5 @@
-import { lazy, startTransition, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { showBootError } from './lib/diag'
+import { lazy, memo, startTransition, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { interruptedBook, useStore } from './lib/store'
 import { resolveFont } from './lib/fonts'
 import { enterReader, useAppDark, useDesktopLayout } from './lib/hooks'
@@ -13,22 +14,28 @@ import { closeFx, FADE_MS, getOpenMs } from './lib/bookfx'
 import UpdateBanner from './components/UpdateBanner'
 import Presence from './components/Presence'
 import { setHaptics } from './lib/native'
-import Library from './components/Library'
-import SyncPage from './components/SyncPage'
-import SettingsPage from './components/SettingsPage'
+import LibraryPage from './components/Library'
+import SyncPageView from './components/SyncPage'
+import SettingsPageView from './components/SettingsPage'
 import OpenFileDialog from './components/OpenFileDialog'
-import StatsPage from './components/StatsPage'
+import StatsPageView from './components/StatsPage'
 import Dock from './components/Dock'
 import ConfirmDialog from './components/ConfirmDialog'
 import Onboarding from './components/Onboarding'
 import { IconChart, IconCompass, IconFullscreen, IconSettings, IconShelf, IconSync } from './components/icons'
-import SourcesPage from './components/SourcesPage'
+import SourcesPageView from './components/SourcesPage'
 import { browserSupported } from './lib/sources/browser'
 import { sourceBooks } from './lib/sources/update'
 import { tr } from './lib/i18n'
 
 const loadReader = () => import('./components/Reader')
-const Reader = lazy(loadReader)
+// 页面和阅读器都包一层 memo：App 因为提示、任务数等变化重渲染时，不连带整页（以及阅读器）一起重算
+const Reader = memo(lazy(loadReader))
+const Library = memo(LibraryPage)
+const SyncPage = memo(SyncPageView)
+const SettingsPage = memo(SettingsPageView)
+const StatsPage = memo(StatsPageView)
+const SourcesPage = memo(SourcesPageView)
 
 let windowShown = false
 
@@ -131,7 +138,13 @@ function App() {
   useEffect(() => {
     if (initStarted) return
     initStarted = true
-    useStore.getState().init()
+    useStore
+      .getState()
+      .init()
+      .catch(e => {
+        console.error('启动失败', e)
+        showBootError(e)
+      })
     // 提前把阅读器的代码加载好：第一次开书时不用等，开书动画不会被打断
     setTimeout(() => loadReader().catch(() => {}), 1200)
   }, [])
@@ -397,7 +410,8 @@ function App() {
     // 安卓中转页复制好文件后会直接调用这个函数
     ;(window as unknown as { __readlyOpenFiles?: () => void }).__readlyOpenFiles = take
     let un: (() => void) | undefined
-    onOpenFiles(p => setOpenPaths(x => [...x, ...p])).then(f => (un = f))
+    // 电脑上的第二个实例直接带着文件；iOS 只发通知，由 take_open_files 统一取走（不会处理两遍）
+    onOpenFiles(p => (p.length ? setOpenPaths(x => [...x, ...p]) : void takeNow())).then(f => (un = f))
     // 安卓：应用在后台时从文件管理器“用 Readly 打开”，回到前台再取
     const onVis = () => document.visibilityState === 'visible' && take()
     document.addEventListener('visibilitychange', onVis)
@@ -456,7 +470,11 @@ function App() {
     }
     const opts = { capture: true, passive: true }
     for (const ev of ['pointerdown', 'pointermove', 'wheel', 'scroll', 'keydown']) window.addEventListener(ev, busy, opts)
+    // 切到后台：背景动画也停下（安卓下载时网页在后台保持运行，不该继续画）
+    const onVis = () => document.querySelector('.monet')?.classList.toggle('bg', document.hidden)
+    document.addEventListener('visibilitychange', onVis)
     return () => {
+      document.removeEventListener('visibilitychange', onVis)
       for (const ev of ['pointerdown', 'pointermove', 'wheel', 'scroll', 'keydown']) window.removeEventListener(ev, busy, opts)
       clearTimeout(t)
     }
