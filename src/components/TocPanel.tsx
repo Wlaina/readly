@@ -99,19 +99,40 @@ export default function TocPanel({
   const rows = useMemo(() => nodes.filter(n => n.parents.every(p => open.has(p))), [nodes, open])
   const listRef = useRef<HTMLDivElement>(null)
   const railRef = useRef<HTMLDivElement>(null)
-  const [ratio, setRatio] = useState(0)
+  const thumbRef = useRef<HTMLElement>(null)
   const [scrollable, setScrollable] = useState(false)
   const [markRatio, setMarkRatio] = useState<number | null>(null)
   /** 每一卷在进度条上的位置 */
   const [ticks, setTicks] = useState<{ id: string; at: number; label: string }[]>([])
   const [bubble, setBubble] = useState<string | null>(null)
 
+  // 滚动时只挪滑块（直接改样式，不重渲染几百行目录）；卷刻度、上次读到的位置只在列表变化、尺寸变化时重算
+  const syncThumb = useCallback(() => {
+    const el = listRef.current
+    const thumb = thumbRef.current
+    if (!el || !thumb) return
+    const max = el.scrollHeight - el.clientHeight
+    const r = max > 0 ? Math.min(1, Math.max(0, el.scrollTop / max)) : 0
+    thumb.style.top = `calc(${r} * (100% - ${THUMB}px))`
+  }, [])
+  const scrollRaf = useRef(0)
+  const onScroll = useCallback(() => {
+    if (scrollRaf.current) return
+    scrollRaf.current = requestAnimationFrame(() => {
+      scrollRaf.current = 0
+      syncThumb()
+    })
+  }, [syncThumb])
+  useEffect(() => () => cancelAnimationFrame(scrollRaf.current), [])
+  // 滑块刚出现（列表变得可以滚动）时摆到正确位置
+  useLayoutEffect(() => syncThumb())
+
   const measure = useCallback(() => {
     const el = listRef.current
     if (!el) return
     const max = el.scrollHeight - el.clientHeight
     setScrollable(max > 8)
-    setRatio(max > 0 ? Math.min(1, Math.max(0, el.scrollTop / max)) : 0)
+    syncThumb()
     const spot = (row: HTMLElement) => Math.min(1, Math.max(0, (row.offsetTop - el.clientHeight / 2 + row.offsetHeight / 2) / max))
     const cur = el.querySelector<HTMLElement>('.toc-item.current')
     setMarkRatio(cur && max > 0 ? spot(cur) : null)
@@ -119,7 +140,7 @@ export default function TocPanel({
       const next = Array.from(el.querySelectorAll<HTMLElement>('.toc-item.volume[data-depth="0"]'), row => ({ id: row.dataset.id!, at: spot(row), label: row.dataset.label ?? '' }))
       setTicks(prev => (prev.length === next.length && prev.every((t, i) => t.id === next[i].id && Math.abs(t.at - next[i].at) < 0.002) ? prev : next))
     } else setTicks(t => (t.length ? [] : t))
-  }, [])
+  }, [syncThumb])
 
   // 打开时把上次读到的章节滚到中间（只在打开、或读到的章节变了的时候；展开/收起别的卷时不乱跳）
   const centered = useRef<string | null>(null)
@@ -174,7 +195,7 @@ export default function TocPanel({
 
   return (
     <div className="toc-wrap">
-      <div className="toc-list" ref={listRef} onScroll={measure}>
+      <div className="toc-list" ref={listRef} onScroll={onScroll}>
         {rows.map(n => {
           const isCurrent = n.id === currentNode?.id
           const inPath = !!currentNode && (currentNode.parents.includes(n.id) || isCurrent)
@@ -229,7 +250,7 @@ export default function TocPanel({
               style={{ top: `calc(${markRatio} * (100% - ${THUMB}px) + ${THUMB / 2}px)` }}
             />
           )}
-          <b className="toc-thumb" style={{ top: `calc(${ratio} * (100% - ${THUMB}px))` }}>
+          <b className="toc-thumb" ref={thumbRef}>
             {bubble !== null && <span className="toc-bubble">{bubble}</span>}
           </b>
         </div>

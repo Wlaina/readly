@@ -237,7 +237,9 @@ export default function ShelfCarousel({ books, selecting, selected, onOpen, onTo
         const pr = page.getBoundingClientRect()
         // 切换页面的缩放动画进行中时 rect 带着缩放：换算回布局尺寸
         const scale = page.clientHeight ? pr.height / page.offsetHeight || 1 : 1
-        const pad = parseFloat(getComputedStyle(page).paddingBottom) || 0
+        // 多选时 .page-inner 底部会给浮动的多选栏留出位置：一起扣掉
+        const inner = wrap.parentElement
+        const pad = (parseFloat(getComputedStyle(page).paddingBottom) || 0) + (inner ? parseFloat(getComputedStyle(inner).paddingBottom) || 0 : 0)
         const h = page.clientHeight - pad - (wrap.getBoundingClientRect().top - pr.top) / scale
         if (h <= 0) return
         cw = Math.round(Math.max(130, Math.min(w * 0.88, (h - 60 - infoH) / 1.5, 460)))
@@ -261,6 +263,8 @@ export default function ShelfCarousel({ books, selecting, selected, onOpen, onTo
     ro.observe(page)
     const head = page.querySelector('.shelf-head')
     if (head) ro.observe(head)
+    // 退出多选后多选栏晚一点才卸载，.page-inner 的底部留白那时才去掉
+    if (wrap.parentElement) ro.observe(wrap.parentElement)
     low.addEventListener?.('change', apply)
     return () => {
       ro.disconnect()
@@ -326,7 +330,8 @@ export default function ShelfCarousel({ books, selecting, selected, onOpen, onTo
   // 氛围光：取当前这本书封面的主色，两层交替淡入淡出，换书时颜色柔和过渡
   const [glow, setGlow] = useState<[string, string, 0 | 1]>(['transparent', 'transparent', 0])
   useEffect(() => {
-    if (!rec) return
+    // 开着封面背景时氛围光是隐藏的：不用取色
+    if (!rec || backdropOn) return
     let alive = true
     // 封面图可能还没加载好：稍等一下再取色
     const t = setTimeout(() => {
@@ -339,7 +344,7 @@ export default function ShelfCarousel({ books, selecting, selected, onOpen, onTo
       alive = false
       clearTimeout(t)
     }
-  }, [rec?.hash, rec?.coverRev, rec?.hasCover])
+  }, [rec?.hash, rec?.coverRev, rec?.hasCover, backdropOn])
 
   return (
     <div className={`carousel-wrap info-${info}`} ref={wrapRef} style={{ '--info-h': `${infoH}px` } as CSSProperties}>

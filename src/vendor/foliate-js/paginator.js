@@ -3188,10 +3188,10 @@ export class Paginator extends HTMLElement {
         }, 170)
     }
     #onTouchEnd(e) {
-        // Remove will-change hint to free GPU resources
-        // if (this.#view?.element) {
-        //     this.#view.element.style.willChange = 'auto'
-        // }
+        // Readly：只是轻点、或滚动模式下的触摸，没有拖动动画接手：去掉 touchstart 加的 will-change，
+        // 否则摸过的长章节会一直占着一整块 GPU 图层（手机上容易因显存不足被系统杀掉）。
+        // 正在拖动/滑动的那一页带着 transform，由 #settleDrag 和翻页动画自己清理
+        this.#releaseTouchLayer()
 
         // The drag is over: drop the drag-time paint snapshot so the snap
         // animation (or any other repaint) rebuilds a fresh context.
@@ -3306,7 +3306,15 @@ export class Paginator extends HTMLElement {
             }
         })
     }
+    #releaseTouchLayer() {
+        // 滚动模式下手指可能跨了章节：每个挂着的章节都检查一遍
+        for (const v of this.#views.values()) {
+            const el = v?.element
+            if (el && !el.style.transform && el.style.willChange) el.style.willChange = ''
+        }
+    }
     #onTouchCancel() {
+        this.#releaseTouchLayer()
         this.#bgAnimContext = null
         const state = this.#touchState
         if (state) state.active = false
@@ -4458,7 +4466,7 @@ export class Paginator extends HTMLElement {
             this.#vtCleanup()
             this.#isAnimating = false
         }
-        this.#observer.unobserve(this)
+        this.#observer.disconnect()
         this.#destroyAllViews()
         this.#mediaQuery.removeEventListener('change', this.#mediaQueryListener)
         this.#transformTarget?.removeEventListener('data', this.#transformCSS)

@@ -476,7 +476,10 @@ async fn dav_download(app: tauri::AppHandle, url: String, auth: String, file: St
 
 /// 登录 OneDrive 时，浏览器登录完会跳回 http://localhost:<端口>/?code=…：在本机临时开一个端口接住它。
 /// IPv4、IPv6 都监听（浏览器把 localhost 解析成哪个都能接到）
-static OAUTH_LISTENERS: Mutex<Vec<std::net::TcpListener>> = Mutex::new(Vec::new());
+/// 端口号和监听；端口号用来认出是哪一次登录（取消后又马上重新登录时，旧的那次不会拿走新的监听）
+static OAUTH_LISTENERS: Mutex<(u16, Vec<std::net::TcpListener>)> = Mutex::new((0, Vec::new()));
+/// 每次开始登录、取消登录都加一：正在等的那次发现变了就退出
+static OAUTH_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[tauri::command]
 fn oauth_listen() -> Result<u16, String> {
@@ -486,19 +489,23 @@ fn oauth_listen() -> Result<u16, String> {
     if let Ok(v6) = std::net::TcpListener::bind(("::1", port)) {
         list.push(v6);
     }
-    *OAUTH_LISTENERS.lock().unwrap() = list;
-    // 新的一次登录：上一次留下、没被消费的“取消”不能把这次也取消掉
-    OAUTH_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
+    // 持锁时再加代号：和并发的取消不会交错
+    let mut g = OAUTH_LISTENERS.lock().unwrap();
+    OAUTH_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    *g = (port, list);
     Ok(port)
 }
 
 /// 等浏览器跳回来，返回地址里 ? 后面的部分（code=…&state=… 或 error=…）；超时或取消返回错误
 #[tauri::command]
-async fn oauth_wait(timeout_secs: u64) -> Result<String, String> {
-    let listeners = std::mem::take(&mut *OAUTH_LISTENERS.lock().unwrap());
-    if listeners.is_empty() {
-        return Err("没有在等登录".into());
-    }
+async fn oauth_wait(port: u16, timeout_secs: u64) -> Result<String, String> {
+    let (listeners, gen) = {
+        let mut g = OAUTH_LISTENERS.lock().unwrap();
+        if g.0 != port || g.1.is_empty() {
+            return Err("没有在等登录".into());
+        }
+        (std::mem::take(&mut g.1), OAUTH_GEN.load(std::sync::atomic::Ordering::SeqCst))
+    };
     tauri::async_runtime::spawn_blocking(move || {
         use std::io::{Read, Write};
         for l in &listeners {
@@ -506,7 +513,7 @@ async fn oauth_wait(timeout_secs: u64) -> Result<String, String> {
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
         while std::time::Instant::now() < deadline {
-            if OAUTH_CANCEL.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            if OAUTH_GEN.load(std::sync::atomic::Ordering::SeqCst) != gen {
                 return Err("已取消登录".into());
             }
             for l in &listeners {
@@ -546,11 +553,11 @@ async fn oauth_wait(timeout_secs: u64) -> Result<String, String> {
     .map_err(|e| e.to_string())?
 }
 
-static OAUTH_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 #[tauri::command]
 fn oauth_cancel() {
-    OAUTH_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut g = OAUTH_LISTENERS.lock().unwrap();
+    OAUTH_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    *g = (0, Vec::new());
 }
 
 /// 向微软登录服务换取 / 续期令牌（表单 POST）。不经过网页：网页发的请求带 Origin，
@@ -995,7 +1002,8 @@ pub fn run() {
                     let state = _app.state::<OpenFiles>();
                     state.add(&files);
                     state.pending.lock().unwrap().extend(files.iter().cloned());
-                    let _ = _app.emit("open-files", files);
+                    // 只发通知不带文件：前端统一用 take_open_files 取走，回到前台时的那次再取就是空的，不会处理两遍
+                    let _ = _app.emit("open-files", Vec::<String>::new());
                 }
             }
         });

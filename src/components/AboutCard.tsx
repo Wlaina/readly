@@ -28,7 +28,7 @@ const SHORTCUTS: [string, string][] = [
 export default function AboutCard() {
   const settings = useStore(s => s.settings)
   const up = useUpdate()
-  const [version, setVersion] = useState('0.12.1')
+  const [version, setVersion] = useState('0.13.0')
   const [exporting, setExporting] = useState(false)
   useEffect(() => {
     if (!isTauri) return

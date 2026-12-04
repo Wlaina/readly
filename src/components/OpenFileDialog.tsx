@@ -14,7 +14,9 @@ export default function OpenFileDialog({ paths, onDone }: { paths: string[]; onD
   const [busy, setBusy] = useState(false)
   const [remember, setRemember] = useState(false)
   const started = useRef(false)
-  const syncReady = useStore(s => s.sync.enabled && !!s.sync.url && !!s.sync.username && !!s.sync.password)
+  const syncReady = useStore(
+    s => s.sync.enabled && (s.sync.provider === 'onedrive' ? !!(s.sync.odClientId && s.sync.odRefresh) : !!(s.sync.url && s.sync.username && s.sync.password)),
+  )
 
   const finish = async (fresh: File[], localOnly: boolean, known: string[]) => {
     const st = useStore.getState()

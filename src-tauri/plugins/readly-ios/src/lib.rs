@@ -32,6 +32,7 @@ const METHODS: &[&str] = &[
     "scanFolder",
     "copyFolderFile",
     "releaseFolder",
+    "copyText",
 ];
 
 #[cfg(target_os = "ios")]

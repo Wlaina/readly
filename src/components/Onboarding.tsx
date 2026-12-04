@@ -44,7 +44,10 @@ export default function Onboarding() {
   /** 每次切换方式、发起连接都加一：旧的连接/登录结果回来时已经过期，丢掉 */
   const req = useRef(0)
   const loggingRef = useRef(false)
-  const filled = !!(sync.url && sync.username && sync.password)
+  // 填的内容先放在草稿里：只有“连接并开启同步”成功或登录成功才写进同步设置，
+  // 随手点点别的方式、改改输入框，不会动到已经在用的同步（从“关于”里重看引导时尤其要紧）
+  const [draft, setDraft] = useState(() => ({ url: sync.url, username: sync.username, password: sync.password, odClientId: sync.odClientId ?? '' }))
+  const filled = !!(draft.url && draft.username && draft.password)
 
   /** 正在浏览器里登录 OneDrive：取消它（切换方式、翻页、离开引导时） */
   const stopLogin = () => {
@@ -57,12 +60,10 @@ export default function Onboarding() {
     }
   }
   useEffect(() => stopLogin, [])
-  /** 改了账号、密码等：之前的连接不算数了，先关掉同步，等重新连接 */
-  const edit = (patch: Partial<typeof sync>) => {
+  const edit = (patch: Partial<typeof draft>) => {
     req.current++
     setTesting(false)
-    if (linked) updateSync({ ...patch, enabled: false })
-    else updateSync(patch)
+    setDraft(d => ({ ...d, ...patch }))
     setLinked(null)
   }
   const pick = (m: Method) => {
@@ -70,16 +71,17 @@ export default function Onboarding() {
     stopLogin()
     setMethod(m)
     setLinked(null)
-    if (m === 'onedrive') return updateSync({ provider: 'onedrive', enabled: false })
+    if (m === 'onedrive') return
     const p = DAV_PRESETS.find(x => x.id === m)
-    updateSync({ provider: 'webdav', url: p ? p.url : '', enabled: false })
+    setDraft(d => ({ ...d, url: p ? p.url : m === 'custom' && !DAV_PRESETS.some(x => x.url === sync.url) ? sync.url : '' }))
   }
   const loginOD = async () => {
     const my = ++req.current
     loggingRef.current = true
     setLoggingIn(true)
     setLinked(null)
-    const ok = await useStore.getState().loginOneDrive(sync.odClientId ?? '')
+    // 成功时由 store 写入 OneDrive 设置并开启同步；失败、取消都不动原来的设置
+    const ok = await useStore.getState().loginOneDrive(draft.odClientId)
     if (my !== req.current) return // 已经取消或换了方式
     loggingRef.current = false
     setLoggingIn(false)
@@ -94,12 +96,14 @@ export default function Onboarding() {
   const connect = async () => {
     const my = ++req.current
     setTesting(true)
-    const ok = await useStore.getState().testSync()
+    // 用草稿临时测一下，不动现有的同步设置；连上了（而且期间没换方式、没改内容）才写进去并开启
+    const patch = { provider: 'webdav' as const, url: draft.url, username: draft.username, password: draft.password }
+    const ok = await useStore.getState().testSync({ ...useStore.getState().sync, ...patch })
     if (my !== req.current) return
     setTesting(false)
     setLinked(ok)
     if (ok) {
-      updateSync({ enabled: true })
+      updateSync({ ...patch, enabled: true })
       useStore.getState().runSync()
     }
   }
@@ -250,14 +254,14 @@ export default function Onboarding() {
                 <>
                   <input
                     className="field mono"
-                    value={sync.odClientId ?? ''}
+                    value={draft.odClientId}
                     placeholder={tr('应用程序（客户端）ID')}
                     aria-label={tr('应用程序（客户端）ID')}
                     autoCapitalize="off"
                     autoComplete="off"
                     spellCheck={false}
                     disabled={loggingIn}
-                    onChange={e => edit({ odClientId: e.target.value.trim(), odRefresh: undefined })}
+                    onChange={e => edit({ odClientId: e.target.value.trim() })}
                   />
                   <small className="onb-hint">{tr('在 Azure「应用注册」里创建一个应用得到；重定向 URI 选“移动和桌面应用程序”，填 http://localhost。')}</small>
                   <div className="onb-sync-row">
@@ -269,7 +273,7 @@ export default function Onboarding() {
                         <small className="onb-hint">{tr('在浏览器里登录…')}</small>
                       </>
                     ) : (
-                      <button className="btn" disabled={!sync.odClientId || linked === true} onClick={loginOD}>
+                      <button className="btn" disabled={!draft.odClientId || linked === true} onClick={loginOD}>
                         {linked && <IconCheck style={{ color: 'var(--sage)' }} />}
                         {linked ? tr('已登录：{name}', { name: sync.odAccount || 'OneDrive' }) : linked === false ? tr('登录失败，重试') : tr('登录 OneDrive')}
                       </button>
@@ -283,7 +287,7 @@ export default function Onboarding() {
                   {method === 'custom' && (
                     <input
                       className="field mono"
-                      value={sync.url}
+                      value={draft.url}
                       placeholder="https://…/dav/"
                       aria-label={tr('服务器地址')}
                       autoCapitalize="off"
@@ -293,7 +297,7 @@ export default function Onboarding() {
                   )}
                   <input
                     className="field"
-                    value={sync.username}
+                    value={draft.username}
                     placeholder={tr('账号')}
                     aria-label={tr('账号')}
                     autoCapitalize="off"
@@ -304,7 +308,7 @@ export default function Onboarding() {
                   <input
                     className="field"
                     type="password"
-                    value={sync.password}
+                    value={draft.password}
                     placeholder={tr('密码（应用密码）')}
                     aria-label={tr('密码（应用密码）')}
                     autoComplete="off"

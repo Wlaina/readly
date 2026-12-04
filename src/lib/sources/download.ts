@@ -166,9 +166,10 @@ function backgroundWork(force = false) {
   const b = (window as any).ReadlyAndroid
   if (!b?.setBackgroundWork) return
   const list = useDownloads.getState().list
-  if (!list.length) {
+  // 全部暂停时也当作没在下载：不占着前台服务、唤醒锁和屏幕常亮（继续时会重新打开）
+  if (!list.some(d => !d.paused)) {
     b.setBackgroundWork('')
-    // 下载完了：屏幕常亮交还给阅读器的设置（正在读书且开着“常亮”就保持）
+    // 下载完了（或都暂停了）：屏幕常亮交还给阅读器的设置（正在读书且开着“常亮”就保持）
     const st = useStore.getState()
     if (!(st.reading && st.settings.keepAwake)) setKeepScreenOn(false)
     return

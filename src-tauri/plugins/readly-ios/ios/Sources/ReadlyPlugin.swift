@@ -19,6 +19,7 @@ struct OnArgs: Decodable { let on: Bool }
 struct ValueArgs: Decodable { let value: String }
 struct NumberArgs: Decodable { let value: Double }
 struct UrlArgs: Decodable { let url: String }
+struct TextArgs: Decodable { let text: String }
 struct ShareArgs: Decodable {
   let path: String
   var mime: String?
@@ -42,7 +43,7 @@ struct PutArgs: Decodable {
   let body: String
 }
 
-class ReadlyPlugin: Plugin {
+class ReadlyPlugin: Plugin, SFSafariViewControllerDelegate {
   weak var webView: WKWebView?
   private var observersAdded = false
 
@@ -270,7 +271,8 @@ class ReadlyPlugin: Plugin {
       return
     }
     if abs(new - baseVolume) < 0.001 { return }
-    let dir = new > baseVolume ? "up" : "down"
+    // 和安卓一致：音量减 = 下一页，音量加 = 上一页
+    let dir = new < baseVolume ? "next" : "prev"
     eval("window.__readlyVolumeKey && window.__readlyVolumeKey('\(dir)')")
     setSystemVolume(baseVolume, delay: 0.05)
   }
@@ -283,7 +285,14 @@ class ReadlyPlugin: Plugin {
     let seq = resetSeq
     // MPVolumeView 刚加到窗口上时滑块还没准备好，稍等一下再设
     DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-      guard seq == self.resetSeq, let slider = self.volumeSlider else { return }
+      guard seq == self.resetSeq else { return }
+      // 滑块还没准备好：放弃这次复位，但不能让 resetting 一直卡住（否则之后的按键全被吞掉）
+      guard let slider = self.volumeSlider else {
+        self.resetting = false
+        // 没能复位：基准改回真实的系统音量，否则下一次按键的方向会判断错
+        self.baseVolume = AVAudioSession.sharedInstance().outputVolume
+        return
+      }
       slider.setValue(value, animated: false)
       slider.sendActions(for: .valueChanged)
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
@@ -340,6 +349,7 @@ class ReadlyPlugin: Plugin {
         }
         let vc = SFSafariViewController(url: url)
         vc.dismissButtonStyle = .close
+        vc.delegate = self
         self.safari = vc
         top.present(vc, animated: true)
         invoke.resolve()
@@ -353,11 +363,29 @@ class ReadlyPlugin: Plugin {
     }
   }
 
+  /// 用户自己点“关闭”退出了应用内浏览器（例如放弃登录 OneDrive）：通知网页取消等待
+  public func safariViewControllerDidFinish(_ controller: SFSafariViewController) {
+    // 只认当前这个：已经被新的页面替换、或登录成功后由 bringToFront 关掉的，不算取消
+    guard safari === controller else { return }
+    safari = nil
+    eval("window.__readlySafariClosed && window.__readlySafariClosed()")
+  }
+
   /// 登录完成后关掉应用内浏览器，回到 Readly
   @objc public func bringToFront(_ invoke: Invoke) {
     DispatchQueue.main.async {
       self.safari?.dismiss(animated: true)
       self.safari = nil
+      invoke.resolve()
+    }
+  }
+
+  // MARK: - 复制文字（tauri://localhost 不是安全上下文，网页里没有 Clipboard API）
+
+  @objc public func copyText(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(TextArgs.self)
+    DispatchQueue.main.async {
+      UIPasteboard.general.string = args.text
       invoke.resolve()
     }
   }
@@ -443,7 +471,9 @@ class ReadlyPlugin: Plugin {
 
   @objc public func backgroundPut(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(PutArgs.self)
-    guard let url = URL(string: args.url), let body = Data(base64Encoded: args.body) else {
+    guard let url = URL(string: args.url), let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+      !args.auth.isEmpty, let body = Data(base64Encoded: args.body)
+    else {
       invoke.resolve(["value": false])
       return
     }

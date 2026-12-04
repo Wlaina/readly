@@ -176,7 +176,9 @@
   flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
   margin: 0 -16px; padding: 4px 16px calc(var(--dock-h) + var(--safe-bottom) + 28px);
 }
-.settings-body { animation: none; will-change: transform; }
+/* 不常驻合成层：iOS 的 WebKit 会把卡片阴影按图层边界裁成一条直边（卡片底下出现一块方形残影）。
+   切换分栏的动画期间浏览器会自己提层；底部留出阴影的位置，动画中也不会被裁 */
+.settings-body { animation: none; padding-bottom: 24px; margin-bottom: -24px; }
 .settings-body.from-right { animation: set-in-r .3s cubic-bezier(.2, .8, .2, 1) both; }
 .settings-body.from-left { animation: set-in-l .3s cubic-bezier(.2, .8, .2, 1) both; }
 @keyframes set-in-r { from { opacity: 0; transform: translate3d(30px, 0, 0); } }
@@ -310,7 +312,7 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 50%; }
 .carousel-backdrop { position: fixed; inset: 0; z-index: -1; pointer-events: none; overflow: hidden; }
 .carousel-backdrop i {
   position: absolute; inset: -12%; background-size: cover; background-position: center;
-  /* 背景图本身只有 36×54 像素，放大就是天然的模糊；再加一点点滤镜抹掉马赛克感（静态图层，只画一次） */
+  /* 背景图是一张 96×144 的已模糊小图（covers.ts 里算好），放大铺满；页面上不跑实时滤镜 */
   transform: scale(1.08); transition: opacity .7s ease;
 }
 .carousel-backdrop::after {

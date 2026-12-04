@@ -191,6 +191,8 @@ export function setVolumeKeys(on: boolean) {
  * 返回 true 表示原生端已接手；其他平台返回 false，由调用方走普通上传。
  */
 export function backgroundPut(url: string, auth: string, json: string): boolean {
+  // 没有可用的令牌（OneDrive 的访问令牌过期或还没取过）：交给普通上传，它会先续期
+  if (!auth) return false
   if (isIOSApp) {
     try {
       // iOS：在这里压缩好交给原生（切到后台后网页很快会被挂起，原生端申请后台时间传完）

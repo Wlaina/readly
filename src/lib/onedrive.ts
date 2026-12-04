@@ -82,7 +82,7 @@ export async function loginOneDrive(clientId: string, openUrl: (url: string) => 
     prompt: 'select_account',
   }).toString()
   await openUrl(url.toString())
-  const query = new URLSearchParams(await invoke<string>('oauth_wait', { timeoutSecs: 600 }))
+  const query = new URLSearchParams(await invoke<string>('oauth_wait', { port, timeoutSecs: 600 }))
   if (query.get('error')) throw new Error(query.get('error_description') || query.get('error') || tr('登录失败'))
   if (query.get('state') !== state) throw new Error(tr('登录回调不匹配，请重试'))
   const code = query.get('code')

@@ -126,6 +126,13 @@ if (c && !c.subtle) {
 
 /** 复制文字：有 Clipboard API 就用，没有（非安全上下文）就退回 execCommand */
 export async function copyText(text: string): Promise<void> {
+  // iOS 应用：直接写系统剪贴板（WKWebView 里 execCommand 在阅读页的 iframe 选区下经常复制不上）
+  // 先同步判断：其他平台不能在复制前插入 await，否则会丢掉“用户点击”的上下文，浏览器拒绝复制
+  const ua = navigator.userAgent
+  if ('__TAURI_INTERNALS__' in window && (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1))) {
+    const { iosCall } = await import('./ios')
+    return void (await iosCall('copyText', { text }))
+  }
   if (navigator.clipboard?.writeText) {
     try {
       return await navigator.clipboard.writeText(text)
@@ -136,8 +143,9 @@ export async function copyText(text: string): Promise<void> {
   const ta = document.createElement('textarea')
   ta.value = text
   ta.setAttribute('readonly', '')
-  ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none'
+  ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0'
   document.body.appendChild(ta)
+  ta.focus({ preventScroll: true })
   ta.select()
   ta.setSelectionRange(0, text.length)
   const ok = document.execCommand('copy')
