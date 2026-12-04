@@ -3,7 +3,7 @@ import { useStore } from '../lib/store'
 import { tr } from '../lib/i18n'
 import { checkForUpdate, installUpdate, RELEASES_PAGE, updateSupported, useUpdate } from '../lib/updater'
 import { buildReport, exportReport } from '../lib/diag'
-import { deviceClass, isAndroid } from '../lib/device'
+import { deviceClass, isAndroid, isIOS } from '../lib/device'
 import { isTauri } from '../lib/storage'
 import { Card, Row, Toggle } from './ui'
 import { openUrl } from '../lib/native'
@@ -63,7 +63,7 @@ export default function AboutCard() {
       }
       const text = buildReport({
         版本: version,
-        平台: `${deviceClass}${isAndroid ? ' / Android' : ''}`,
+        平台: `${deviceClass}${isAndroid ? ' / Android' : isIOS ? ' / iOS' : ''}`,
         语言: settings.lang,
         界面: { appTheme: settings.appTheme, motion: settings.motion, glass: settings.glass, monet: settings.monet, shelfColumns: settings.shelfColumns },
         阅读: { theme: settings.reading.theme, font: settings.reading.font, fontSize: settings.reading.fontSize, flow: settings.behavior.flow, animated: settings.behavior.animated },

@@ -1,0 +1,63 @@
+# 在 GitHub 的 macOS 机器上编译 iOS 版，产出未签名的 Readly-ios-unsigned.ipa
+# 安装：下载后在 Windows 上用 Sideloadly + 自己的 Apple ID 签名装到 iPhone（免费账号 7 天后需重签）
+# iOS 工程（src-tauri/gen/apple）只能在 macOS 上生成，所以每次都在这里现生成，不进仓库
+name: iOS build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ios]
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 生成 iOS 工程
+        run: |
+          npx tauri ios init --ci
+          ls src-tauri/gen/apple
+
+      - name: 编译前端
+        run: npm run build
+
+      - name: 编译并打包（不签名）
+        working-directory: src-tauri/gen/apple
+        run: |
+          set -eo pipefail
+          PROJ=$(ls -d *.xcodeproj | head -1)
+          SCHEME=$(xcodebuild -list -project "$PROJ" -json | python3 -c 'import json,sys; print([s for s in json.load(sys.stdin)["project"]["schemes"] if s.endswith("_iOS")][0])')
+          echo "project=$PROJ scheme=$SCHEME"
+          xcodebuild archive \
+            -project "$PROJ" -scheme "$SCHEME" -configuration release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -archivePath build/Readly.xcarchive \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM=""
+          APP=$(ls -d build/Readly.xcarchive/Products/Applications/*.app | head -1)
+          rm -rf Payload && mkdir Payload && cp -R "$APP" Payload/
+          zip -qry "$GITHUB_WORKSPACE/Readly-ios-unsigned.ipa" Payload
+          ls -lh "$GITHUB_WORKSPACE/Readly-ios-unsigned.ipa"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Readly-ios-unsigned
+          path: Readly-ios-unsigned.ipa
+          retention-days: 30

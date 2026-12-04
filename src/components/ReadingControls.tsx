@@ -13,7 +13,7 @@ import {
   type StatusZone,
 } from '../lib/settings'
 import { BOOK_FONT, BUILTIN_FONTS, customFontOptions } from '../lib/fonts'
-import { isAndroid } from '../lib/device'
+import { isAndroid, isIOS } from '../lib/device'
 import { hasNativeBrightness } from '../lib/native'
 import { Row, Segmented, Stepper, Toggle } from './ui'
 import { tr } from '../lib/i18n'
@@ -303,7 +303,7 @@ export function BehaviorControls() {
           <Toggle on={!!b.volumeKeys} onChange={v => set({ volumeKeys: v })} />
         </Row>
       )}
-      {!isAndroid && (
+      {!isAndroid && !isIOS && (
         <Row label={tr('自动隐藏鼠标')}>
           <Toggle on={b.autoHideCursor} onChange={v => set({ autoHideCursor: v })} />
         </Row>
