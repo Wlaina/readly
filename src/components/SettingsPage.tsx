@@ -15,7 +15,7 @@ import { AppearanceControls, BehaviorControls } from './ReadingControls'
 import { IconFont, IconTrash } from './icons'
 import { tr } from '../lib/i18n'
 import type { Motion } from '../lib/motion'
-import { isAndroid } from '../lib/device'
+import { isAndroid, isIOS } from '../lib/device'
 
 type SectionId = 'general' | 'look' | 'shelf' | 'fonts' | 'reading' | 'behavior' | 'folders' | 'files' | 'about'
 
@@ -223,7 +223,7 @@ export default function SettingsPage() {
                 <Row label={tr('触感反馈')} hint={tr('长按、滑动切换页面时轻微震动')}>
                   <Toggle on={settings.haptics ?? true} onChange={v => updateSettings(s => ({ ...s, haptics: v }))} />
                 </Row>
-                {isAndroid && (
+                {(isAndroid || isIOS) && (
                   <Row label={tr('阅读时屏幕常亮')} hint={tr('阅读页不会自动熄屏')}>
                     <Toggle on={settings.keepAwake ?? true} onChange={v => updateSettings(s => ({ ...s, keepAwake: v }))} />
                   </Row>

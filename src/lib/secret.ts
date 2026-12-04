@@ -7,6 +7,7 @@
  */
 import { isTauri } from './storage'
 import { androidBridge, isWindowsApp } from './native'
+import { iosValue, isIOSApp } from './ios'
 
 const PREFIX = 'enc1:'
 let cache: { plain: string; cipher: string } | null = null
@@ -19,7 +20,8 @@ export async function protect(plain: string): Promise<string> {
     if (isWindowsApp) {
       const { invoke } = await import('@tauri-apps/api/core')
       c = await invoke<string>('protect_secret', { text: plain })
-    } else c = androidBridge()?.protectSecret?.(plain) ?? ''
+    } else if (isIOSApp) c = await iosValue<string>('protectSecret', { value: plain })
+    else c = androidBridge()?.protectSecret?.(plain) ?? ''
   } catch (e) {
     console.warn('加密密码失败，按原样保存', e)
   }
@@ -38,6 +40,9 @@ export async function unprotect(stored: string): Promise<string> {
     if (isWindowsApp) {
       const { invoke } = await import('@tauri-apps/api/core')
       plain = await invoke<string>('unprotect_secret', { hex: body })
+    } else if (isIOSApp) {
+      const r = await iosValue<string>('unprotectSecret', { value: body })
+      plain = r === '\u0000' ? undefined : r
     } else {
       const r = androidBridge()?.unprotectSecret?.(body)
       plain = r === '\u0000' ? undefined : r

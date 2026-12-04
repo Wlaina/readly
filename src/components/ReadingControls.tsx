@@ -293,12 +293,12 @@ export function BehaviorControls() {
       <Row label={tr('工具栏显示进度滑块')} hint={tr('在阅读工具栏里显示可拖动的全书进度条；关闭后用目录和章节切换，不容易误触')}>
         <Toggle on={!!b.showSlider} onChange={v => set({ showSlider: v })} />
       </Row>
-      {isAndroid && (
+      {(isAndroid || isIOS) && (
         <Row label={tr('沉浸阅读')} hint={tr('阅读时隐藏状态栏和底部小白条，从屏幕边缘滑动可临时唤出')}>
           <Toggle on={b.immersive} onChange={v => set({ immersive: v })} />
         </Row>
       )}
-      {isAndroid && (
+      {(isAndroid || isIOS) && (
         <Row label={tr('音量键翻页')} hint={tr('阅读时音量减翻到下一页、音量加翻到上一页；离开阅读页后恢复调节音量')}>
           <Toggle on={!!b.volumeKeys} onChange={v => set({ volumeKeys: v })} />
         </Row>

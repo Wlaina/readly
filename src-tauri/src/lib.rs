@@ -734,7 +734,10 @@ mod quickxor_tests {
 fn read_cache_file(path: String) -> Result<tauri::ipc::Response, String> {
     let p = PathBuf::from(&path).canonicalize().map_err(|e| e.to_string())?;
     let s = p.to_string_lossy();
-    if !(s.contains("/cache/readly-folder/") && is_book(&p)) {
+    // 安卓：.../cache/readly-folder/；iOS：.../Library/Caches/readly-folder/
+    let in_folder_cache = p.parent().and_then(|d| d.file_name()).is_some_and(|n| n == "readly-folder")
+        && (s.contains("/cache/") || s.contains("/Caches/"));
+    if !(in_folder_cache && is_book(&p)) {
         return Err("不允许读取该文件".into());
     }
     let bytes = std::fs::read(&p).map_err(|e| e.to_string())?;
@@ -939,6 +942,8 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_dialog::init())
+        // iOS 原生功能（对应安卓的 ReadlyAndroid 桥）；其他平台上只是个空壳
+        .plugin(tauri_plugin_readly_ios::init())
         .invoke_handler(tauri::generate_handler![take_open_files,
             read_open_file,
             set_open_with,
@@ -971,6 +976,25 @@ pub fn run() {
             onedrive_root,
             dir_mtime
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Readly");
+        .build(tauri::generate_context!())
+        .expect("error while running Readly")
+        .run(|_app, _event| {
+            // iOS：从“文件”App 或分享面板“用 Readly 打开”的书。系统已经把文件复制到 Documents/Inbox，
+            // 这里登记为允许读取，并通知前端（冷启动时由前端启动后 take_open_files 取走）
+            #[cfg(target_os = "ios")]
+            if let tauri::RunEvent::Opened { urls } = &_event {
+                let files: Vec<String> = urls
+                    .iter()
+                    .filter_map(|u| u.to_file_path().ok())
+                    .filter(|p| is_book(p) && p.is_file())
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect();
+                if !files.is_empty() {
+                    let state = _app.state::<OpenFiles>();
+                    state.add(&files);
+                    state.pending.lock().unwrap().extend(files.iter().cloned());
+                    let _ = _app.emit("open-files", files);
+                }
+            }
+        });
 }

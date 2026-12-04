@@ -121,7 +121,7 @@ export default function AboutCard() {
         </Row>
         <Row label={tr('诊断日志')} hint={tr('遇到问题时导出发给开发者；不包含密码、账号等敏感信息')}>
           <button className="btn" disabled={exporting} onClick={exportDiag}>
-            {isAndroid ? tr('导出并分享') : tr('导出')}
+            {isAndroid || isIOS ? tr('导出并分享') : tr('导出')}
           </button>
         </Row>
         <Row label={tr('渲染引擎')}>
