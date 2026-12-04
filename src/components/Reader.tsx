@@ -34,6 +34,7 @@ import {
   IconType,
 } from './icons'
 import { tr } from '../lib/i18n'
+import { copyText } from '../lib/compat'
 
 interface Loc {
   fraction: number
@@ -1451,7 +1452,7 @@ export default function Reader({ hash, closing = false }: { hash: string; closin
             closeSel()
           }}
           onCopy={() => {
-            navigator.clipboard?.writeText(sel.text).then(
+            copyText(sel.text).then(
               () => useStore.getState().showToast(tr('已复制')),
               () => {},
             )

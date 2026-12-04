@@ -1,3 +1,4 @@
+import { showBootError } from './lib/diag'
 import { lazy, startTransition, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { interruptedBook, useStore } from './lib/store'
 import { resolveFont } from './lib/fonts'
@@ -131,7 +132,13 @@ function App() {
   useEffect(() => {
     if (initStarted) return
     initStarted = true
-    useStore.getState().init()
+    useStore
+      .getState()
+      .init()
+      .catch(e => {
+        console.error('启动失败', e)
+        showBootError(e)
+      })
     // 提前把阅读器的代码加载好：第一次开书时不用等，开书动画不会被打断
     setTimeout(() => loadReader().catch(() => {}), 1200)
   }, [])

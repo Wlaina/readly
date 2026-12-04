@@ -4,6 +4,7 @@
  * - 导出时附上设备、版本、设置摘要；WebDAV 密码、账号等敏感信息一律不导出
  */
 import { readBytes, writeBytes, isTauri } from './storage'
+import { copyText } from './compat'
 import { exitReasons, isWindowsApp, rendererGone, shareFile } from './native'
 
 interface Entry {
@@ -196,6 +197,43 @@ export async function exportReport(text: string): Promise<'saved' | 'shared' | '
     shareFile(await join(await appCacheDir(), name), 'text/plain', name)
     return 'shared'
   }
-  await navigator.clipboard.writeText(text)
+  await copyText(text)
   return 'copied'
+}
+
+/**
+ * 启动失败时直接在屏幕上显示错误和最近的日志（手机上没有开发者工具可看）。
+ * 点“复制”把内容复制下来发给开发者，点“重试”重新加载。
+ */
+export function showBootError(err: unknown) {
+  try {
+    const text = [
+      `启动失败：${fmt(err)}`,
+      `UA: ${navigator.userAgent}`,
+      `secureContext: ${String(window.isSecureContext)}  origin: ${location.origin}`,
+      '',
+      ...entries.slice(-40).map(e => `${new Date(e.t).toISOString().slice(11, 23)} [${e.level}] ${e.msg}`),
+    ].join('\n')
+    const box = document.createElement('div')
+    box.style.cssText =
+      'position:fixed;inset:0;z-index:2147483647;background:#1b1714;color:#f3e9dc;padding:calc(env(safe-area-inset-top) + 16px) 16px 16px;display:flex;flex-direction:column;gap:10px;font:13px/1.5 ui-monospace,monospace'
+    const pre = document.createElement('pre')
+    pre.textContent = text
+    pre.style.cssText = 'flex:1;overflow:auto;white-space:pre-wrap;word-break:break-all;margin:0;-webkit-user-select:text;user-select:text'
+    const row = document.createElement('div')
+    row.style.cssText = 'display:flex;gap:10px;padding-bottom:env(safe-area-inset-bottom)'
+    const btn = (label: string, fn: () => void) => {
+      const b = document.createElement('button')
+      b.textContent = label
+      b.style.cssText = 'flex:1;padding:12px;border-radius:12px;border:0;background:#d97757;color:#fff;font-size:15px'
+      b.onclick = fn
+      row.appendChild(b)
+    }
+    btn('复制', () => void copyText(text).then(() => (pre.textContent = '已复制\n\n' + text), () => {}))
+    btn('重试', () => location.reload())
+    box.append(pre, row)
+    document.body.appendChild(box)
+  } catch {
+    /* 连这里都失败就没办法了 */
+  }
 }

@@ -11,6 +11,8 @@ on:
 jobs:
   build:
     runs-on: macos-latest
+    permissions:
+      contents: write # 要能看到草稿 Release 里的字体
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -31,9 +33,26 @@ jobs:
       - name: 安装依赖
         run: npm ci
 
+      # 字体不进开源仓库：放在一个草稿 Release（外人看不到）里，编译时下载
+      - name: 下载字体
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eo pipefail
+          id=$(gh api "repos/${{ github.repository }}/releases" --jq '.[] | select(.draft and (.name | startswith("iOS 编译用资源"))) | .assets[] | select(.name == "readly-fonts.zip") | .id' | head -1)
+          test -n "$id" || { echo "::error::找不到草稿 Release 里的 readly-fonts.zip"; exit 1; }
+          gh api -H "Accept: application/octet-stream" "repos/${{ github.repository }}/releases/assets/$id" > fonts.zip
+          unzip -o fonts.zip -d public/fonts
+          ls -l public/fonts
+
       - name: 生成 iOS 工程
         run: |
+          set -eo pipefail
           npx tauri ios init --ci
+          # 换成 Readly 自己的图标（init 用的是模板图标）
+          ICONSET=src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset
+          cp src-tauri/icons/ios/*.png "$ICONSET/"
+          python3 -c "import json,os,sys; d='$ICONSET'; miss=[i['filename'] for i in json.load(open(d+'/Contents.json'))['images'] if i.get('filename') and not os.path.exists(os.path.join(d,i['filename']))]; print('missing icons:', miss); sys.exit(1 if miss else 0)"
           ls src-tauri/gen/apple
 
       # 不能直接调 xcodebuild：工程里的“Build Rust Code”步骤要靠 tauri ios build 在旁边提供参数
