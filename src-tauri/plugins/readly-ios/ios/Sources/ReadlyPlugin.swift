@@ -1,6 +1,7 @@
 // Readly 的 iOS 原生功能：对应安卓 MainActivity 里注入的 ReadlyAndroid 桥。
-// 前端经 Rust 的 `plugin:readly-ios|call` 转进来，method 就是下面的 @objc 方法名。
+// 前端经 Rust 的 `plugin:readly-ios|call` 转进来，method 就是下面的 @objc 方法名（Rust 端有白名单）。
 // 需要回调网页的地方（音量键）直接在 WKWebView 里执行 window.__readlyXxx(...)，和安卓保持一致。
+// 插件方法在 Tauri 的后台 IPC 队列上被调用：碰 UIKit 的部分一律切到主线程。
 
 import AVFoundation
 import CryptoKit
@@ -43,21 +44,35 @@ struct PutArgs: Decodable {
 
 class ReadlyPlugin: Plugin {
   weak var webView: WKWebView?
+  private var observersAdded = false
 
   public override func load(webview: WKWebView) {
     self.webView = webview
-    NotificationCenter.default.addObserver(
-      self, selector: #selector(appWillResignActive), name: UIApplication.willResignActiveNotification, object: nil)
-    NotificationCenter.default.addObserver(
-      self, selector: #selector(appDidBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
+    if !observersAdded {
+      observersAdded = true
+      let nc = NotificationCenter.default
+      nc.addObserver(self, selector: #selector(appWillResignActive), name: UIApplication.willResignActiveNotification, object: nil)
+      nc.addObserver(self, selector: #selector(appDidBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
+      nc.addObserver(
+        self, selector: #selector(audioRouteChanged), name: AVAudioSession.routeChangeNotification, object: nil)
+      nc.addObserver(
+        self, selector: #selector(audioInterrupted(_:)), name: AVAudioSession.interruptionNotification, object: nil)
+    }
+    // 前端可能在网页建好之前就设过状态栏：这里补一次
+    DispatchQueue.main.async { self.refreshBars() }
   }
 
   private func eval(_ js: String) {
     DispatchQueue.main.async { self.webView?.evaluateJavaScript(js, completionHandler: nil) }
   }
 
+  /// Tauri 的主视图控制器（tao 的 TaoUIViewController）
+  private var rootViewController: UIViewController? {
+    manager.viewController ?? webView?.window?.rootViewController ?? keyWindow?.rootViewController
+  }
+
   private var topViewController: UIViewController? {
-    var vc = manager.viewController ?? keyWindow?.rootViewController
+    var vc = rootViewController
     while let presented = vc?.presentedViewController { vc = presented }
     return vc
   }
@@ -90,43 +105,43 @@ class ReadlyPlugin: Plugin {
   }
 
   // MARK: - 状态栏、底部小白条、深浅色
+  // TaoUIViewController 自己带 prefersStatusBarHidden / prefersHomeIndicatorAutoHidden 的 setter，直接用（KVC）；
+  // 它没实现状态栏文字颜色，给这个类补上 preferredStatusBarStyle（只影响 Tauri 的主视图控制器这一个类）
 
-  /// Tauri 的根视图控制器不归我们管：给这一个实例换成动态子类，覆盖状态栏/小白条相关的几个属性
   static var statusHidden = false
   static var statusDark = false
-  private var patchedRoot = false
+  private var styleInstalled = false
 
-  private func patchRootViewController() {
-    guard !patchedRoot, let vc = keyWindow?.rootViewController ?? manager.viewController else { return }
-    patchedRoot = true
-    let base: AnyClass = object_getClass(vc)!
-    let name = "Readly_" + NSStringFromClass(base)
-    var sub: AnyClass? = NSClassFromString(name)
-    if sub == nil, let created = objc_allocateClassPair(base, name, 0) {
-      let hidden: @convention(block) (AnyObject) -> Bool = { _ in ReadlyPlugin.statusHidden }
-      let style: @convention(block) (AnyObject) -> Int = { _ in
-        ReadlyPlugin.statusDark ? UIStatusBarStyle.lightContent.rawValue : UIStatusBarStyle.darkContent.rawValue
-      }
-      let animation: @convention(block) (AnyObject) -> Int = { _ in UIStatusBarAnimation.fade.rawValue }
-      class_addMethod(
-        created, #selector(getter: UIViewController.prefersStatusBarHidden), imp_implementationWithBlock(hidden), "B@:")
-      class_addMethod(
-        created, #selector(getter: UIViewController.prefersHomeIndicatorAutoHidden), imp_implementationWithBlock(hidden),
-        "B@:")
-      class_addMethod(
-        created, #selector(getter: UIViewController.preferredStatusBarStyle), imp_implementationWithBlock(style), "q@:")
-      class_addMethod(
-        created, #selector(getter: UIViewController.preferredStatusBarUpdateAnimation),
-        imp_implementationWithBlock(animation), "q@:")
-      objc_registerClassPair(created)
-      sub = created
+  private func installStatusBarStyle(on vc: UIViewController) {
+    guard !styleInstalled else { return }
+    guard let cls = NSClassFromString("TaoUIViewController"), vc.isKind(of: cls) else {
+      NSLog("Readly: 主视图控制器不是 TaoUIViewController（\(NSStringFromClass(object_getClass(vc)!))），状态栏颜色不跟随主题")
+      styleInstalled = true
+      return
     }
-    if let sub = sub { object_setClass(vc, sub) }
+    styleInstalled = true
+    let style: @convention(block) (AnyObject) -> Int = { _ in
+      ReadlyPlugin.statusDark ? UIStatusBarStyle.lightContent.rawValue : UIStatusBarStyle.darkContent.rawValue
+    }
+    let animation: @convention(block) (AnyObject) -> Int = { _ in UIStatusBarAnimation.fade.rawValue }
+    class_replaceMethod(
+      cls, #selector(getter: UIViewController.preferredStatusBarStyle), imp_implementationWithBlock(style), "q@:")
+    class_replaceMethod(
+      cls, #selector(getter: UIViewController.preferredStatusBarUpdateAnimation), imp_implementationWithBlock(animation),
+      "q@:")
   }
 
+  /// 必须在主线程调用
   private func refreshBars() {
-    patchRootViewController()
-    guard let vc = keyWindow?.rootViewController ?? manager.viewController else { return }
+    guard let vc = rootViewController else { return }
+    installStatusBarStyle(on: vc)
+    let hidden = ReadlyPlugin.statusHidden
+    if vc.responds(to: NSSelectorFromString("setPrefersStatusBarHidden:")) {
+      vc.setValue(hidden, forKey: "prefersStatusBarHidden")
+    }
+    if vc.responds(to: NSSelectorFromString("setPrefersHomeIndicatorAutoHidden:")) {
+      vc.setValue(hidden, forKey: "prefersHomeIndicatorAutoHidden")
+    }
     UIView.animate(withDuration: 0.2) { vc.setNeedsStatusBarAppearanceUpdate() }
     vc.setNeedsUpdateOfHomeIndicatorAutoHidden()
   }
@@ -179,6 +194,8 @@ class ReadlyPlugin: Plugin {
 
   @objc func appWillResignActive() {
     if let s = savedBrightness { UIScreen.main.brightness = s }
+    // 离开前台（包括拉下控制中心）时暂停音量键监听，否则在控制中心调音量会被当成翻页、还会被拽回去
+    if volumeKeysOn { stopVolumeKeys() }
   }
 
   @objc func appDidBecomeActive() {
@@ -190,13 +207,19 @@ class ReadlyPlugin: Plugin {
   }
 
   // MARK: - 音量键翻页
-  // iOS 不提供音量键事件：监听系统音量变化，变化后立刻把音量调回去，并隐藏系统音量提示
+  // iOS 不提供音量键事件：监听系统音量变化，变化后立刻把音量调回去，并用一个看不见的系统音量控件压住音量提示。
+  // 自签安装可以这么做；上架 App Store 可能会被拒。
 
   private var volumeKeysOn = false
   private var volumeObservation: NSKeyValueObservation?
   private var volumeView: MPVolumeView?
   private var baseVolume: Float = 0.5
+  /// 正在把音量调回 baseVolume：这期间的音量变化是自己造成的，不算按键
   private var resetting = false
+  /// 每次重置加一，过期的延迟回调据此作废（连按时不会互相干扰）
+  private var resetSeq = 0
+  /// 在这个时间之前的音量变化一律忽略（耳机插拔、蓝牙切换后音量会跳变）
+  private var ignoreUntil = Date.distantPast
 
   @objc public func setVolumeKeys(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(OnArgs.self)
@@ -211,55 +234,90 @@ class ReadlyPlugin: Plugin {
     volumeView?.subviews.compactMap { $0 as? UISlider }.first
   }
 
+  /// 主线程调用
   private func startVolumeKeys() {
     stopVolumeKeys()
     let session = AVAudioSession.sharedInstance()
     // ambient + 混音：不打断正在播放的音乐
     try? session.setCategory(.ambient, options: [.mixWithOthers])
     try? session.setActive(true)
-    // 放一个看不见的系统音量控件：有它在，按音量键时不会弹出系统音量提示
-    let v = MPVolumeView(frame: CGRect(x: -2000, y: -2000, width: 10, height: 10))
+    // 放在屏幕内、几乎透明的 1×1 系统音量控件（放到屏幕外时 iOS 有时不会隐藏音量提示）
+    let v = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
     v.alpha = 0.01
+    v.clipsToBounds = true
     v.isUserInteractionEnabled = false
-    keyWindow?.addSubview(v)
+    (webView?.window ?? keyWindow)?.addSubview(v)
     volumeView = v
     baseVolume = session.outputVolume
     // 音量在最大/最小时再按同方向就不会变化：先挪开一点
     if baseVolume >= 0.99 || baseVolume <= 0.01 {
-      baseVolume = baseVolume >= 0.99 ? 0.9375 : 0.0625
-      setSystemVolume(baseVolume)
+      setSystemVolume(baseVolume >= 0.99 ? 0.9375 : 0.0625, delay: 0.15)
     }
-    volumeObservation = session.observe(\.outputVolume, options: [.new, .old]) { [weak self] _, change in
-      guard let self = self, let new = change.newValue else { return }
-      DispatchQueue.main.async {
-        if self.resetting {
-          if abs(new - self.baseVolume) < 0.001 { self.resetting = false }
-          return
-        }
-        if abs(new - self.baseVolume) < 0.001 { return }
-        let dir = new > self.baseVolume ? "up" : "down"
-        self.eval("window.__readlyVolumeKey && window.__readlyVolumeKey('\(dir)')")
-        self.setSystemVolume(self.baseVolume)
+    volumeObservation = session.observe(\.outputVolume, options: [.new]) { [weak self] _, change in
+      guard let new = change.newValue else { return }
+      DispatchQueue.main.async { self?.volumeChanged(new) }
+    }
+  }
+
+  private func volumeChanged(_ new: Float) {
+    guard volumeObservation != nil else { return }
+    if Date() < ignoreUntil {
+      baseVolume = new
+      return
+    }
+    if resetting {
+      if abs(new - baseVolume) < 0.001 { resetting = false }
+      return
+    }
+    if abs(new - baseVolume) < 0.001 { return }
+    let dir = new > baseVolume ? "up" : "down"
+    eval("window.__readlyVolumeKey && window.__readlyVolumeKey('\(dir)')")
+    setSystemVolume(baseVolume, delay: 0.05)
+  }
+
+  /// 把系统音量设成 value，并把它记为基准；主线程调用
+  private func setSystemVolume(_ value: Float, delay: Double) {
+    baseVolume = value
+    resetting = true
+    resetSeq += 1
+    let seq = resetSeq
+    // MPVolumeView 刚加到窗口上时滑块还没准备好，稍等一下再设
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+      guard seq == self.resetSeq, let slider = self.volumeSlider else { return }
+      slider.setValue(value, animated: false)
+      slider.sendActions(for: .valueChanged)
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+        if seq == self.resetSeq { self.resetting = false }
       }
     }
   }
 
-  private func setSystemVolume(_ value: Float) {
-    resetting = true
-    // MPVolumeView 刚加到窗口上时滑块还没准备好，稍等一下再设
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-      self.volumeSlider?.setValue(value, animated: false)
-      self.volumeSlider?.sendActions(for: .valueChanged)
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.resetting = false }
-    }
-  }
-
+  /// 主线程调用
   private func stopVolumeKeys() {
     volumeObservation?.invalidate()
     volumeObservation = nil
     volumeView?.removeFromSuperview()
     volumeView = nil
     resetting = false
+    resetSeq += 1
+  }
+
+  /// 耳机插拔、蓝牙切换：音量会跳到新设备的音量，这次变化不算按键
+  @objc func audioRouteChanged() {
+    DispatchQueue.main.async {
+      self.ignoreUntil = Date().addingTimeInterval(0.8)
+      self.baseVolume = AVAudioSession.sharedInstance().outputVolume
+    }
+  }
+
+  /// 来电、Siri 打断后音频会话会失效：结束后重新开始监听
+  @objc func audioInterrupted(_ note: Notification) {
+    guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+      AVAudioSession.InterruptionType(rawValue: raw) == .ended
+    else { return }
+    DispatchQueue.main.async {
+      if self.volumeKeysOn && UIApplication.shared.applicationState == .active { self.startVolumeKeys() }
+    }
   }
 
   // MARK: - 打开网页（应用内 Safari：OneDrive 登录时 Readly 留在前台，本机回调服务器才收得到）
@@ -268,16 +326,30 @@ class ReadlyPlugin: Plugin {
 
   @objc public func openUrl(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(UrlArgs.self)
-    guard let url = URL(string: args.url), url.scheme == "https" || url.scheme == "http" else {
+    guard let url = URL(string: args.url), let scheme = url.scheme?.lowercased(),
+      scheme == "https" || scheme == "http", url.host != nil
+    else {
       invoke.reject("只支持网页地址")
       return
     }
     DispatchQueue.main.async {
-      let vc = SFSafariViewController(url: url)
-      vc.dismissButtonStyle = .close
-      self.safari = vc
-      self.topViewController?.present(vc, animated: true)
-      invoke.resolve()
+      let present = {
+        guard let top = self.topViewController else {
+          invoke.reject("没有可用的窗口")
+          return
+        }
+        let vc = SFSafariViewController(url: url)
+        vc.dismissButtonStyle = .close
+        self.safari = vc
+        top.present(vc, animated: true)
+        invoke.resolve()
+      }
+      // 上一个应用内浏览器还开着：先关掉再开新的，免得叠两层
+      if let old = self.safari, old.presentingViewController != nil {
+        old.dismiss(animated: false, completion: present)
+      } else {
+        present()
+      }
     }
   }
 
@@ -285,6 +357,7 @@ class ReadlyPlugin: Plugin {
   @objc public func bringToFront(_ invoke: Invoke) {
     DispatchQueue.main.async {
       self.safari?.dismiss(animated: true)
+      self.safari = nil
       invoke.resolve()
     }
   }
@@ -324,9 +397,10 @@ class ReadlyPlugin: Plugin {
       kSecMatchLimit as String: kSecMatchLimitOne,
     ]
     var out: CFTypeRef?
-    if SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess, let data = out as? Data {
-      return SymmetricKey(data: data)
-    }
+    let status = SecItemCopyMatching(query as CFDictionary, &out)
+    if status == errSecSuccess, let data = out as? Data { return SymmetricKey(data: data) }
+    // 只有确实没有密钥时才新建；其他错误（例如设备锁着暂时读不了）直接失败，不能换掉旧密钥
+    guard status == errSecItemNotFound else { throw NSError(domain: "Readly.keychain", code: Int(status)) }
     let key = SymmetricKey(size: .bits256)
     let data = key.withUnsafeBytes { Data($0) }
     let add: [String: Any] = [
@@ -336,8 +410,8 @@ class ReadlyPlugin: Plugin {
       kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
       kSecValueData as String: data,
     ]
-    let status = SecItemAdd(add as CFDictionary, nil)
-    if status != errSecSuccess { throw NSError(domain: "Readly", code: Int(status)) }
+    let added = SecItemAdd(add as CFDictionary, nil)
+    if added != errSecSuccess { throw NSError(domain: "Readly.keychain", code: Int(added)) }
     return key
   }
 
@@ -347,6 +421,7 @@ class ReadlyPlugin: Plugin {
       let box = try AES.GCM.seal(Data(args.value.utf8), using: try secretKey())
       invoke.resolve(["value": box.combined?.base64EncodedString() ?? ""])
     } catch {
+      NSLog("Readly 加密失败: \(error)")
       invoke.resolve(["value": ""])
     }
   }
@@ -359,6 +434,7 @@ class ReadlyPlugin: Plugin {
       let plain = try AES.GCM.open(try AES.GCM.SealedBox(combined: data), using: try secretKey())
       invoke.resolve(["value": String(decoding: plain, as: UTF8.self)])
     } catch {
+      NSLog("Readly 解密失败: \(error)")
       invoke.resolve(["value": "\u{0}"])
     }
   }
@@ -371,26 +447,35 @@ class ReadlyPlugin: Plugin {
       invoke.resolve(["value": false])
       return
     }
-    var task: UIBackgroundTaskIdentifier = .invalid
-    let end = {
-      if task != .invalid {
-        UIApplication.shared.endBackgroundTask(task)
-        task = .invalid
-      }
-    }
-    // beginBackgroundTask 可以在任意线程调用（不要 main.sync：调用可能本来就在主线程上，会死锁）
-    task = UIApplication.shared.beginBackgroundTask(withName: "readly-sync", expirationHandler: end)
     var req = URLRequest(url: url, timeoutInterval: 15)
     req.httpMethod = "PUT"
     req.setValue(args.auth, forHTTPHeaderField: "Authorization")
     req.setValue("application/gzip", forHTTPHeaderField: "Content-Type")
-    URLSession.shared.uploadTask(with: req, from: body) { _, resp, err in
-      if let err = err { NSLog("Readly 后台上传失败: \(err)") }
-      else if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-        NSLog("Readly 后台上传失败: HTTP \(http.statusCode)")
+    // 后台任务的开始、结束都放在主线程，task 只在主线程读写
+    DispatchQueue.main.async {
+      var task: UIBackgroundTaskIdentifier = .invalid
+      var upload: URLSessionUploadTask?
+      let end = {
+        upload?.cancel()
+        if task != .invalid {
+          UIApplication.shared.endBackgroundTask(task)
+          task = .invalid
+        }
       }
-      DispatchQueue.main.async(execute: end)
-    }.resume()
+      task = UIApplication.shared.beginBackgroundTask(withName: "readly-sync", expirationHandler: end)
+      upload = URLSession.shared.uploadTask(with: req, from: body) { _, resp, err in
+        if let err = err {
+          NSLog("Readly 后台上传失败: \(err)")
+        } else if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+          NSLog("Readly 后台上传失败: HTTP \(http.statusCode)")
+        }
+        DispatchQueue.main.async {
+          upload = nil
+          end()
+        }
+      }
+      upload?.resume()
+    }
     invoke.resolve(["value": true])
   }
 
@@ -398,23 +483,44 @@ class ReadlyPlugin: Plugin {
 
   private var folderInvoke: Invoke?
 
+  /// 选择器的结果只交付一次
+  private func finishFolderPick(_ value: Any?) {
+    guard let invoke = folderInvoke else { return }
+    folderInvoke = nil
+    invoke.resolve(["value": value])
+  }
+
   @objc public func pickFolder(_ invoke: Invoke) {
     DispatchQueue.main.async {
+      // 上一次的选择还没结束：当作取消，免得那边永远等着
+      self.finishFolderPick(nil)
+      guard let top = self.topViewController else {
+        invoke.reject("没有可用的窗口")
+        return
+      }
       self.folderInvoke = invoke
       let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.folder])
       picker.delegate = self
       picker.allowsMultipleSelection = false
-      self.topViewController?.present(picker, animated: true)
+      // 全屏弹出：卡片样式下拉关闭时有的系统版本不回调“取消”
+      picker.modalPresentationStyle = .fullScreen
+      picker.presentationController?.delegate = self
+      top.present(picker, animated: true)
     }
   }
 
   /// 前端存的 uri：ios-bookmark:<base64 书签>
   private func resolveFolder(_ uri: String) throws -> URL {
-    guard uri.hasPrefix("ios-bookmark:"), let data = Data(base64Encoded: String(uri.dropFirst(13))) else {
+    let prefix = "ios-bookmark:"
+    guard uri.hasPrefix(prefix), let data = Data(base64Encoded: String(uri.dropFirst(prefix.count))) else {
       throw NSError(domain: "Readly", code: 2, userInfo: [NSLocalizedDescriptionKey: "文件夹授权无效，请重新添加"])
     }
     var stale = false
     return try URL(resolvingBookmarkData: data, options: [], relativeTo: nil, bookmarkDataIsStale: &stale)
+  }
+
+  private func canonicalPath(_ url: URL) -> String {
+    url.resolvingSymlinksInPath().standardizedFileURL.path
   }
 
   /// 递归列出文件夹里的 epub / txt，返回和安卓相同格式的 JSON 字符串；id 就是相对路径
@@ -426,26 +532,32 @@ class ReadlyPlugin: Plugin {
         let ok = root.startAccessingSecurityScopedResource()
         defer { if ok { root.stopAccessingSecurityScopedResource() } }
         var items: [[String: Any]] = []
-        let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .nameKey]
+        let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey]
         let fm = FileManager.default
-        let rootPath = root.standardizedFileURL.path
-        if let en = fm.enumerator(at: root, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) {
+        let rootPath = self.canonicalPath(root)
+        // 不用 .skipsHiddenFiles：iCloud 里还没下载的书是隐藏的占位文件（.书名.epub.icloud），要自己处理
+        if let en = fm.enumerator(at: root, includingPropertiesForKeys: keys, options: []) {
           for case let url as URL in en {
-            if en.level > 7 { en.skipDescendants(); continue }
             let v = try? url.resourceValues(forKeys: Set(keys))
-            if v?.isDirectory == true { continue }
-            var name = url.lastPathComponent
-            var fileURL = url
-            // iCloud 云盘里还没下载的文件：名字是 .xxx.epub.icloud，先让系统下载，下次扫描再导入
-            if name.hasPrefix("."), name.hasSuffix(".icloud") {
-              name = String(name.dropFirst().dropLast(7))
-              fileURL = url.deletingLastPathComponent().appendingPathComponent(name)
-              try? fm.startDownloadingUbiquitousItem(at: fileURL)
+            let isDir = v?.isDirectory == true
+            let rawName = url.lastPathComponent
+            if rawName.hasPrefix(".") {
+              if isDir {
+                en.skipDescendants()
+              } else if rawName.hasSuffix(".icloud") {
+                // 先让系统下载，下次扫描时再导入
+                let real = String(rawName.dropFirst().dropLast(".icloud".count)).lowercased()
+                if real.hasSuffix(".epub") || real.hasSuffix(".txt") { try? fm.startDownloadingUbiquitousItem(at: url) }
+              }
               continue
             }
-            let lower = name.lowercased()
+            if isDir {
+              if en.level > 6 { en.skipDescendants() }
+              continue
+            }
+            let lower = rawName.lowercased()
             guard lower.hasSuffix(".epub") || lower.hasSuffix(".txt") else { continue }
-            var rel = fileURL.standardizedFileURL.path
+            var rel = self.canonicalPath(url)
             if rel.hasPrefix(rootPath) { rel = String(rel.dropFirst(rootPath.count)) }
             while rel.hasPrefix("/") { rel.removeFirst() }
             let mtime = (v?.contentModificationDate?.timeIntervalSince1970 ?? 0) * 1000
@@ -477,7 +589,7 @@ class ReadlyPlugin: Plugin {
         let dir = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("readly-folder")
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         let safe = args.name.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_")
-        let out = dir.appendingPathComponent("\(UInt64(Date().timeIntervalSince1970 * 1e6))-\(safe)")
+        let out = dir.appendingPathComponent("\(UUID().uuidString)-\(safe)")
         var coordErr: NSError?
         var copyErr: Error?
         // 经过文件协调读取：iCloud 文件会等它下载完
@@ -499,27 +611,31 @@ class ReadlyPlugin: Plugin {
   }
 }
 
-extension ReadlyPlugin: UIDocumentPickerDelegate {
+extension ReadlyPlugin: UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
   func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-    guard let invoke = folderInvoke else { return }
-    folderInvoke = nil
+    guard folderInvoke != nil else { return }
     guard let url = urls.first else {
-      invoke.resolve(["value": nil])
+      finishFolderPick(nil)
       return
     }
     let ok = url.startAccessingSecurityScopedResource()
     defer { if ok { url.stopAccessingSecurityScopedResource() } }
     do {
       let data = try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
-      invoke.resolve(["value": ["uri": "ios-bookmark:" + data.base64EncodedString(), "name": url.lastPathComponent]])
+      finishFolderPick(["uri": "ios-bookmark:" + data.base64EncodedString(), "name": url.lastPathComponent])
     } catch {
-      invoke.reject("无法记住这个文件夹：\(error.localizedDescription)")
+      let invoke = folderInvoke
+      folderInvoke = nil
+      invoke?.reject("无法记住这个文件夹：\(error.localizedDescription)")
     }
   }
 
   func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-    folderInvoke?.resolve(["value": nil])
-    folderInvoke = nil
+    finishFolderPick(nil)
+  }
+
+  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+    finishFolderPick(nil)
   }
 }
 

@@ -13,6 +13,27 @@ tauri::ios_plugin_binding!(init_plugin_readly_ios);
 #[cfg(target_os = "ios")]
 struct Native<R: Runtime>(tauri::plugin::PluginHandle<R>);
 
+/// 允许前端调用的 Swift 方法（其余名字一律拒绝，免得被拿去调 NSObject 上的别的方法）
+#[cfg(target_os = "ios")]
+const METHODS: &[&str] = &[
+    "setKeepScreenOn",
+    "haptic",
+    "setBars",
+    "setThemeMode",
+    "setBrightness",
+    "setVolumeKeys",
+    "openUrl",
+    "bringToFront",
+    "shareFile",
+    "protectSecret",
+    "unprotectSecret",
+    "backgroundPut",
+    "pickFolder",
+    "scanFolder",
+    "copyFolderFile",
+    "releaseFolder",
+];
+
 #[cfg(target_os = "ios")]
 #[tauri::command]
 async fn call<R: Runtime>(
@@ -21,6 +42,9 @@ async fn call<R: Runtime>(
     args: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
     use tauri::Manager;
+    if !METHODS.contains(&method.as_str()) {
+        return Err(format!("unknown method: {method}"));
+    }
     let native = app.state::<Native<R>>();
     let args = args.unwrap_or_else(|| serde_json::Value::Object(Default::default()));
     native
