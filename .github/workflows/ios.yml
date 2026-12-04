@@ -36,25 +36,14 @@ jobs:
           npx tauri ios init --ci
           ls src-tauri/gen/apple
 
-      - name: 编译前端
-        run: npm run build
-
+      # 不能直接调 xcodebuild：工程里的“Build Rust Code”步骤要靠 tauri ios build 在旁边提供参数
       - name: 编译并打包（不签名）
-        working-directory: src-tauri/gen/apple
         run: |
           set -eo pipefail
-          PROJ=$(ls -d *.xcodeproj | head -1)
-          SCHEME=$(xcodebuild -list -project "$PROJ" -json | python3 -c 'import json,sys; print([s for s in json.load(sys.stdin)["project"]["schemes"] if s.endswith("_iOS")][0])')
-          echo "project=$PROJ scheme=$SCHEME"
-          xcodebuild archive \
-            -project "$PROJ" -scheme "$SCHEME" -configuration release \
-            -sdk iphoneos -destination 'generic/platform=iOS' -archivePath build/Readly.xcarchive \
-            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM=""
-          APP=$(ls -d build/Readly.xcarchive/Products/Applications/*.app | head -1)
-          rm -rf Payload && mkdir Payload && cp -R "$APP" Payload/
-          zip -qry "$GITHUB_WORKSPACE/Readly-ios-unsigned.ipa" Payload
-          ls -lh "$GITHUB_WORKSPACE/Readly-ios-unsigned.ipa"
+          npx tauri ios build --ci --no-sign --target aarch64
+          IPA=$(find src-tauri/gen/apple/build -name '*.ipa' | head -1)
+          cp "$IPA" Readly-ios-unsigned.ipa
+          ls -lh Readly-ios-unsigned.ipa
 
       - uses: actions/upload-artifact@v4
         with:
