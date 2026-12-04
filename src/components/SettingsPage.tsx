@@ -418,7 +418,7 @@ export default function SettingsPage() {
                 <Row label={tr('单本模式封面背景')} hint={tr('单本模式下，用当前这本书的封面做一层模糊渐变的背景')}>
                   <Toggle on={!!settings.shelfBackdrop} onChange={v => updateSettings(s => ({ ...s, shelfBackdrop: v }))} />
                 </Row>
-                <Row label={tr('封面下方显示')} hint={tr('多列书架里每本书下面显示哪些信息')}>
+                <Row label={tr('封面下方显示')} hint={tr('书架上每本书下面显示哪些信息')}>
                   <Segmented
                     value={settings.shelfInfo ?? 'full'}
                     options={[

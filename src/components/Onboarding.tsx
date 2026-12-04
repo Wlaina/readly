@@ -30,8 +30,24 @@ export default function Onboarding() {
   }
   const [testing, setTesting] = useState(false)
   const [linked, setLinked] = useState<boolean | null>(null)
-  const preset = DAV_PRESETS.find(p => sync.url.replace(/\/+$/, '') === p.url.replace(/\/+$/, ''))
+  // 同步方式：一开始谁都不选，把所有方式列出来让用户挑（默认配置里的坚果云地址不算“选过”）
+  type Method = 'onedrive' | (typeof DAV_PRESETS)[number]['id'] | 'custom'
+  const [method, setMethod] = useState<Method | null>(null)
+  const [loggingIn, setLoggingIn] = useState(false)
   const filled = !!(sync.url && sync.username && sync.password)
+  const pick = (m: Method) => {
+    setMethod(m)
+    setLinked(null)
+    if (m === 'onedrive') return updateSync({ provider: 'onedrive' })
+    const p = DAV_PRESETS.find(x => x.id === m)
+    updateSync({ provider: 'webdav', url: p ? p.url : '' })
+  }
+  const loginOD = async () => {
+    setLoggingIn(true)
+    const ok = await useStore.getState().loginOneDrive(sync.odClientId ?? '')
+    setLoggingIn(false)
+    setLinked(ok)
+  }
 
   const finish = () => {
     savedStep = 0
@@ -171,57 +187,91 @@ export default function Onboarding() {
           {step === 3 && (
             <>
               <h2 className="serif">{tr('云同步（可选）')}</h2>
-              <p className="onb-lead">{tr('用 WebDAV 网盘在手机和电脑之间同步书、进度和笔记。现在不想设置就直接跳过，以后在“同步”页里再开。')}</p>
+              <p className="onb-lead">{tr('在手机和电脑之间同步书、进度和笔记。现在不想设置就直接跳过，以后在“同步”页里再开。')}</p>
               <div className="onb-field column">
-                <span>{tr('服务商')}</span>
+                <span>{tr('同步方式')}</span>
                 <div className="chips">
+                  <button className={`chip ${method === 'onedrive' ? 'on' : ''}`} onClick={() => pick('onedrive')}>
+                    <span>OneDrive</span>
+                  </button>
                   {DAV_PRESETS.map(p => (
-                    <button key={p.id} className={`chip ${preset?.id === p.id ? 'on' : ''}`} onClick={() => (setLinked(null), updateSync({ url: p.url }))}>
+                    <button key={p.id} className={`chip ${method === p.id ? 'on' : ''}`} onClick={() => pick(p.id)}>
                       <span>{tr(p.name)}</span>
                     </button>
                   ))}
-                  <button className={`chip ${!preset ? 'on' : ''}`} onClick={() => (setLinked(null), updateSync({ url: '' }))}>
-                    <span>{tr('自定义')}</span>
+                  <button className={`chip ${method === 'custom' ? 'on' : ''}`} onClick={() => pick('custom')}>
+                    <span>{tr('其他 WebDAV')}</span>
                   </button>
                 </div>
               </div>
-              {!preset && (
-                <input
-                  className="field mono"
-                  value={sync.url}
-                  placeholder="https://…/dav/"
-                  aria-label={tr('服务器地址')}
-                  autoCapitalize="off"
-                  spellCheck={false}
-                  onChange={e => (setLinked(null), updateSync({ url: e.target.value.trim() }))}
-                />
+              {method === 'onedrive' && (
+                <>
+                  <input
+                    className="field mono"
+                    value={sync.odClientId ?? ''}
+                    placeholder={tr('应用程序（客户端）ID')}
+                    aria-label={tr('应用程序（客户端）ID')}
+                    autoCapitalize="off"
+                    autoComplete="off"
+                    spellCheck={false}
+                    onChange={e => (setLinked(null), updateSync({ odClientId: e.target.value.trim() }))}
+                  />
+                  <small className="onb-hint">{tr('在 Azure「应用注册」里创建一个应用得到；重定向 URI 选“移动和桌面应用程序”，填 http://localhost。')}</small>
+                  <div className="onb-sync-row">
+                    {loggingIn ? (
+                      <button className="btn" onClick={() => (useStore.getState().cancelOneDriveLogin(), setLoggingIn(false))}>
+                        {tr('取消登录')}
+                      </button>
+                    ) : (
+                      <button className="btn" disabled={!sync.odClientId || linked === true} onClick={loginOD}>
+                        {linked && <IconCheck style={{ color: 'var(--sage)' }} />}
+                        {linked ? tr('已登录：{name}', { name: sync.odAccount || 'OneDrive' }) : linked === false ? tr('登录失败，重试') : tr('登录 OneDrive')}
+                      </button>
+                    )}
+                  </div>
+                </>
               )}
-              <input
-                className="field"
-                value={sync.username}
-                placeholder={tr('账号')}
-                aria-label={tr('账号')}
-                autoCapitalize="off"
-                autoComplete="off"
-                spellCheck={false}
-                onChange={e => (setLinked(null), updateSync({ username: e.target.value.trim() }))}
-              />
-              <input
-                className="field"
-                type="password"
-                value={sync.password}
-                placeholder={tr('密码（应用密码）')}
-                aria-label={tr('密码（应用密码）')}
-                autoComplete="off"
-                onChange={e => (setLinked(null), updateSync({ password: e.target.value }))}
-              />
-              <div className="onb-sync-row">
-                <button className="btn" disabled={!filled || testing || linked === true} onClick={connect}>
-                  {linked && <IconCheck style={{ color: 'var(--sage)' }} />}
-                  {testing ? tr('连接中…') : linked ? tr('已连接并开启同步') : linked === false ? tr('连接失败，重试') : tr('连接并开启同步')}
-                </button>
-                {linked === false && <small className="onb-err">{tr('请检查地址、账号和应用密码')}</small>}
-              </div>
+              {method && method !== 'onedrive' && (
+                <>
+                  {method === 'custom' && (
+                    <input
+                      className="field mono"
+                      value={sync.url}
+                      placeholder="https://…/dav/"
+                      aria-label={tr('服务器地址')}
+                      autoCapitalize="off"
+                      spellCheck={false}
+                      onChange={e => (setLinked(null), updateSync({ url: e.target.value.trim() }))}
+                    />
+                  )}
+                  <input
+                    className="field"
+                    value={sync.username}
+                    placeholder={tr('账号')}
+                    aria-label={tr('账号')}
+                    autoCapitalize="off"
+                    autoComplete="off"
+                    spellCheck={false}
+                    onChange={e => (setLinked(null), updateSync({ username: e.target.value.trim() }))}
+                  />
+                  <input
+                    className="field"
+                    type="password"
+                    value={sync.password}
+                    placeholder={tr('密码（应用密码）')}
+                    aria-label={tr('密码（应用密码）')}
+                    autoComplete="off"
+                    onChange={e => (setLinked(null), updateSync({ password: e.target.value }))}
+                  />
+                  <div className="onb-sync-row">
+                    <button className="btn" disabled={!filled || testing || linked === true} onClick={connect}>
+                      {linked && <IconCheck style={{ color: 'var(--sage)' }} />}
+                      {testing ? tr('连接中…') : linked ? tr('已连接并开启同步') : linked === false ? tr('连接失败，重试') : tr('连接并开启同步')}
+                    </button>
+                    {linked === false && <small className="onb-err">{tr('请检查地址、账号和应用密码')}</small>}
+                  </div>
+                </>
+              )}
             </>
           )}
         </div>

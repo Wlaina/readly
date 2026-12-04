@@ -209,6 +209,38 @@ export default function ShelfCarousel({ books, selecting, selected, onOpen, onTo
     return () => window.removeEventListener('resize', onResize)
   }, [books, paint])
 
+  // 单本模式的封面宽度：量出轮播区域的实际宽高来算（和 CSS 的容器查询公式相同）。
+  // iOS 的 WebKit 有时算不出这个弹性容器的高度，容器查询单位变成 0，封面就缩成最小的 130px
+  const wrapRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const wrap = wrapRef.current
+    if (!wrap || !wrap.closest('.shelf-single') || typeof ResizeObserver === 'undefined') return
+    let last = 0
+    const apply = () => {
+      const w = wrap.clientWidth
+      const h = wrap.clientHeight
+      // 屏幕很矮时（styles-060.css 的 max-height: 560px）CSS 改成固定宽度、允许滚动：不插手
+      if (!w || !h || window.innerHeight <= 560) {
+        if (last) wrap.style.removeProperty('--cw-js')
+        last = 0
+        return
+      }
+      const cw = Math.round(Math.max(130, Math.min(w * 0.88, (h - 178) / 1.5, 460)))
+      if (cw === last) return
+      last = cw
+      wrap.style.setProperty('--cw-js', `${cw}px`)
+      // 封面宽度变了，每本占的宽度也变了：回到原来那本并重画
+      const el = ref.current
+      const idx = centerHash.current ? books.findIndex(b => b.hash === centerHash.current) : -1
+      if (el && idx >= 0) el.scrollTo({ left: idx * step(), behavior: 'instant' as ScrollBehavior })
+      paint(true)
+    }
+    apply()
+    const ro = new ResizeObserver(apply)
+    ro.observe(wrap)
+    return () => ro.disconnect()
+  }, [books, paint])
+
   // 提前把左右几本的封面准备好：滑过去时封面已经在了，不会先看到一块灰底
   useEffect(() => {
     let idleId = 0
@@ -258,6 +290,7 @@ export default function ShelfCarousel({ books, selecting, selected, onOpen, onTo
   )
 
   const pct = Math.round((rec?.progress?.fraction ?? 0) * 100)
+  const info = useStore(s => s.settings.shelfInfo ?? 'full')
   const readMs = Object.values(rec?.readStats ?? {}).reduce((a, s) => a + s.ms, 0)
 
   // 氛围光：取当前这本书封面的主色，两层交替淡入淡出，换书时颜色柔和过渡
@@ -279,7 +312,7 @@ export default function ShelfCarousel({ books, selecting, selected, onOpen, onTo
   }, [rec?.hash, rec?.coverRev, rec?.hasCover])
 
   return (
-    <div className="carousel-wrap">
+    <div className="carousel-wrap" ref={wrapRef}>
       {backdropOn &&
         backdropHost &&
         createPortal(
@@ -312,18 +345,23 @@ export default function ShelfCarousel({ books, selecting, selected, onOpen, onTo
         <div className="carousel-info">
           {/* 换书时这一块整体轻轻亮起来一下（不位移、不先消失），所以用书的标识做 key */}
           <div className="carousel-info-in" key={rec.hash}>
-            <h2 className="serif">{rec.title}</h2>
-            <div className="carousel-meta">
-              {rec.author || (rec.format === 'txt' ? 'TXT' : tr('佚名'))}
-              {readMs > 60_000 && ` · ${tr('已读 {time}', { time: formatDuration(readMs) })}`}
-            </div>
-            <div className="carousel-progress">
-              <div className="progress-line">
-                <i style={{ width: `${pct}%` }} />
-              </div>
-              <span>{rec.progress ? `${pct}%` : tr('未读')}</span>
-            </div>
-            <div className="carousel-chapter">{rec.progress?.chapter ? tr('读到 {chapter}', { chapter: rec.progress.chapter }) : ' '}</div>
+            {/* 设置“封面下方显示”：书名与进度 / 只有书名 / 只有封面 */}
+            {info !== 'cover' && <h2 className="serif">{rec.title}</h2>}
+            {info === 'full' && (
+              <>
+                <div className="carousel-meta">
+                  {rec.author || (rec.format === 'txt' ? 'TXT' : tr('佚名'))}
+                  {readMs > 60_000 && ` · ${tr('已读 {time}', { time: formatDuration(readMs) })}`}
+                </div>
+                <div className="carousel-progress">
+                  <div className="progress-line">
+                    <i style={{ width: `${pct}%` }} />
+                  </div>
+                  <span>{rec.progress ? `${pct}%` : tr('未读')}</span>
+                </div>
+                <div className="carousel-chapter">{rec.progress?.chapter ? tr('读到 {chapter}', { chapter: rec.progress.chapter }) : ' '}</div>
+              </>
+            )}
           </div>
           {!selecting && (
             <button className="btn primary carousel-open" onClick={() => onOpen(rec)}>

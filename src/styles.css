@@ -378,6 +378,8 @@ select.field { appearance: none; padding-right: 30px; background-image: linear-g
 
 /* Dock：滑动高亮胶囊 */
 .dock { gap: 0; position: fixed; --dock-w: min(76px, calc((100vw - 44px) / var(--dock-n, 4))); }
+/* 宽度显式按内容算：left:50% 的固定定位元素，iOS 的 WebKit 会把宽度压到半屏，按钮溢出、触摸也对不上 */
+.dock:not(.side) { width: max-content; }
 .dock button { position: relative; z-index: 1; flex: 0 0 var(--dock-w); min-width: 0; padding: 0; transition: color .25s; }
 .dock button.active { background: transparent; }
 .dock-pill {

@@ -283,9 +283,12 @@ export function BehaviorControls() {
           <Segmented value={b.tapMode} options={[['sides', tr('左上页 右下页')], ['next', tr('两侧都下一页')]]} onChange={v => set({ tapMode: v })} />
         </Row>
       )}
-      <Row label={tr('鼠标滚轮翻页')} hint={tr('分页模式下滚动滚轮即翻页')}>
-        <Toggle on={b.wheelTurn} onChange={v => set({ wheelTurn: v })} />
-      </Row>
+      {/* 手机上没有鼠标：鼠标相关的设置只在电脑和平板上出现 */}
+      {!isAndroid && !isIOS && (
+        <Row label={tr('鼠标滚轮翻页')} hint={tr('分页模式下滚动滚轮即翻页')}>
+          <Toggle on={b.wheelTurn} onChange={v => set({ wheelTurn: v })} />
+        </Row>
+      )}
       <Row label={tr('页眉页脚')} hint={tr('阅读时在页面上下显示的信息')}>
         <Toggle on={b.showStatusBar} onChange={v => set({ showStatusBar: v })} />
       </Row>
