@@ -186,6 +186,9 @@ let deferredHeavy = false
 /** 正在进行的全量同步任务 */
 let currentSyncTask: string | null = null
 let lastFolderScan = 0
+/** OneDrive 登录的代数：取消或重新发起后，旧的那次结果作废 */
+let odLoginGen = 0
+let odCancelAt = 0
 /** 电脑上 OneDrive 客户端同步的本地文件夹（例如 D:\OneDrive）；OneDrive 同步时，这里面的书直接用 OneDrive 上的那份 */
 let oneDriveRoot: string | null = null
 
@@ -1199,9 +1202,16 @@ export const useStore = create<State>((set, get) => {
     async loginOneDrive(clientId) {
       const id = clientId.trim()
       if (!id) return false
+      const gen = ++odLoginGen
+      // 刚取消过上一次：等它在后台退出（它每 120ms 看一次取消标记），免得两次登录抢同一个回调
+      const wait = odCancelAt + 300 - Date.now()
+      if (wait > 0) await new Promise(r => setTimeout(r, wait))
+      if (gen !== odLoginGen) return false
       try {
         log(tr('正在打开浏览器登录 OneDrive…'))
         const r = await loginOneDrive(id, url => openUrl(url))
+        // 等待期间被取消或又发起了新的登录：这次的结果不算数
+        if (gen !== odLoginGen) return false
         get().updateSync({
           provider: 'onedrive',
           odClientId: id,
@@ -1215,6 +1225,8 @@ export const useStore = create<State>((set, get) => {
         setTimeout(() => get().runSync(), 300)
         return true
       } catch (e) {
+        // 主动取消的不算失败：不弹提示
+        if (gen !== odLoginGen) return false
         log(tr('OneDrive 登录失败：{e}', { e: e instanceof Error ? e.message : String(e) }))
         get().showToast(tr('OneDrive 登录失败：{e}', { e: e instanceof Error ? e.message : String(e) }))
         bringToFront()
@@ -1223,6 +1235,8 @@ export const useStore = create<State>((set, get) => {
     },
 
     cancelOneDriveLogin() {
+      odLoginGen++
+      odCancelAt = Date.now()
       void cancelOneDriveLogin()
     },
 

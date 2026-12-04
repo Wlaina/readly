@@ -633,6 +633,7 @@ export const EN: Record<string, string | ((v: V) => string)> = {
   '同步方式': 'Sync method',
   '其他 WebDAV': 'Other WebDAV',
   '登录失败，重试': 'Sign-in failed — Retry',
+  '请检查客户端 ID 和 Azure 里的重定向 URI': 'Check the client ID and the redirect URI in Azure',
   '已连接并开启同步': 'Connected — Sync Is On',
   '连接并开启同步': 'Connect & Turn On Sync',
   '请检查地址、账号和应用密码': 'Check the address, account, and app password',

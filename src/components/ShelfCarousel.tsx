@@ -1,4 +1,5 @@
 import { createPortal } from 'react-dom'
+import type { CSSProperties } from 'react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { BookRecord } from '../lib/types'
 import { formatDuration } from '../lib/hooks'
@@ -209,37 +210,67 @@ export default function ShelfCarousel({ books, selecting, selected, onOpen, onTo
     return () => window.removeEventListener('resize', onResize)
   }, [books, paint])
 
-  // 单本模式的封面宽度：量出轮播区域的实际宽高来算（和 CSS 的容器查询公式相同）。
-  // iOS 的 WebKit 有时算不出这个弹性容器的高度，容器查询单位变成 0，封面就缩成最小的 130px
+  // 单本模式的封面宽度：用 JS 量出轮播区域的宽高来算（和 CSS 的容器查询公式相同）。
+  // iOS 的 WebKit 有时算不出这个弹性容器的高度，容器查询单位变成 0，封面就缩成最小的 130px。
+  // 高度不依赖弹性布局的结果：从轮播区域顶部量到整页内容区的底部（.page 的高度是确定的）
   const wrapRef = useRef<HTMLDivElement>(null)
+  const info = useStore(s => s.settings.shelfInfo ?? 'full')
+  /** 封面下方信息区的高度：书名与进度 / 只有书名 / 只有封面 */
+  const infoH = info === 'full' ? 118 : info === 'title' ? 60 : 0
+  const latest = useRef({ books, paint })
+  latest.current = { books, paint }
   useLayoutEffect(() => {
     const wrap = wrapRef.current
-    if (!wrap || !wrap.closest('.shelf-single') || typeof ResizeObserver === 'undefined') return
-    let last = 0
+    const page = wrap?.closest<HTMLElement>('.shelf-single')
+    if (!wrap || !page || typeof ResizeObserver === 'undefined') return
+    // 和 styles-060.css 里的 @media (max-height: 560px) 一致：屏幕很矮时 CSS 改成固定宽度、允许滚动
+    const low = window.matchMedia('(max-height: 560px)')
+    let last = -1
     const apply = () => {
+      // 宽度为 0：书架页暂时隐藏（切到别的标签页、正在读书），保留上一次的值，免得回来时先缩一下
       const w = wrap.clientWidth
-      const h = wrap.clientHeight
-      // 屏幕很矮时（styles-060.css 的 max-height: 560px）CSS 改成固定宽度、允许滚动：不插手
-      if (!w || !h || window.innerHeight <= 560) {
-        if (last) wrap.style.removeProperty('--cw-js')
-        last = 0
-        return
+      if (!w) return
+      let cw = 0
+      if (!low.matches) {
+        // 矮屏时可能把页面滚下去过：转回竖屏后回到顶部，否则标题栏卡在屏外、量出来的高度也偏大
+        if (page.scrollTop) page.scrollTop = 0
+        const pr = page.getBoundingClientRect()
+        // 切换页面的缩放动画进行中时 rect 带着缩放：换算回布局尺寸
+        const scale = page.clientHeight ? pr.height / page.offsetHeight || 1 : 1
+        const pad = parseFloat(getComputedStyle(page).paddingBottom) || 0
+        const h = page.clientHeight - pad - (wrap.getBoundingClientRect().top - pr.top) / scale
+        if (h <= 0) return
+        cw = Math.round(Math.max(130, Math.min(w * 0.88, (h - 60 - infoH) / 1.5, 460)))
       }
-      const cw = Math.round(Math.max(130, Math.min(w * 0.88, (h - 178) / 1.5, 460)))
       if (cw === last) return
       last = cw
-      wrap.style.setProperty('--cw-js', `${cw}px`)
+      if (cw) wrap.style.setProperty('--cw-js', `${cw}px`)
+      else wrap.style.removeProperty('--cw-js')
       // 封面宽度变了，每本占的宽度也变了：回到原来那本并重画
       const el = ref.current
-      const idx = centerHash.current ? books.findIndex(b => b.hash === centerHash.current) : -1
-      if (el && idx >= 0) el.scrollTo({ left: idx * step(), behavior: 'instant' as ScrollBehavior })
-      paint(true)
+      const list = latest.current.books
+      const want = centerHash.current ? list.findIndex(b => b.hash === centerHash.current) : -1
+      const idx = want >= 0 ? want : activeRef.current
+      if (el) el.scrollLeft = idx * step()
+      latest.current.paint(true)
     }
+    applyCw.current = apply
     apply()
     const ro = new ResizeObserver(apply)
     ro.observe(wrap)
-    return () => ro.disconnect()
-  }, [books, paint])
+    ro.observe(page)
+    const head = page.querySelector('.shelf-head')
+    if (head) ro.observe(head)
+    low.addEventListener?.('change', apply)
+    return () => {
+      ro.disconnect()
+      low.removeEventListener?.('change', apply)
+      applyCw.current = undefined
+    }
+  }, [infoH])
+  // 轮播上方的东西变了（分类条出现/消失、多选栏、副标题）不一定触发上面的尺寸监听：每次渲染后再核对一次（没变就什么都不做）
+  const applyCw = useRef<(() => void) | undefined>(undefined)
+  useLayoutEffect(() => applyCw.current?.())
 
   // 提前把左右几本的封面准备好：滑过去时封面已经在了，不会先看到一块灰底
   useEffect(() => {
@@ -290,7 +321,6 @@ export default function ShelfCarousel({ books, selecting, selected, onOpen, onTo
   )
 
   const pct = Math.round((rec?.progress?.fraction ?? 0) * 100)
-  const info = useStore(s => s.settings.shelfInfo ?? 'full')
   const readMs = Object.values(rec?.readStats ?? {}).reduce((a, s) => a + s.ms, 0)
 
   // 氛围光：取当前这本书封面的主色，两层交替淡入淡出，换书时颜色柔和过渡
@@ -312,7 +342,7 @@ export default function ShelfCarousel({ books, selecting, selected, onOpen, onTo
   }, [rec?.hash, rec?.coverRev, rec?.hasCover])
 
   return (
-    <div className="carousel-wrap" ref={wrapRef}>
+    <div className={`carousel-wrap info-${info}`} ref={wrapRef} style={{ '--info-h': `${infoH}px` } as CSSProperties}>
       {backdropOn &&
         backdropHost &&
         createPortal(

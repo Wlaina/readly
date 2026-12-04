@@ -487,6 +487,8 @@ fn oauth_listen() -> Result<u16, String> {
         list.push(v6);
     }
     *OAUTH_LISTENERS.lock().unwrap() = list;
+    // 新的一次登录：上一次留下、没被消费的“取消”不能把这次也取消掉
+    OAUTH_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
     Ok(port)
 }
 

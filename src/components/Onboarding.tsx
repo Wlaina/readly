@@ -3,7 +3,7 @@
  * 每一步改的都是真正的设置，立刻生效（背后的界面会跟着变），之后都能在“设置”里再改。
  * 从旧版本升级上来的不会看到它；“关于”里可以重新打开。
  */
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useStore } from '../lib/store'
 import { ACCENTS, LIGHT_THEMES, DARK_THEMES, READER_THEMES, type ReaderThemeId } from '../lib/settings'
 import { setAppTheme } from '../lib/hooks'
@@ -25,37 +25,77 @@ export default function Onboarding() {
   const [step, setStepState] = useState(savedStep)
   const [dir, setDir] = useState(1)
   const go = (n: number) => {
+    stopLogin()
     setDir(n > step ? 1 : -1)
     setStepState((savedStep = Math.max(0, Math.min(STEPS - 1, n))))
   }
-  const [testing, setTesting] = useState(false)
-  const [linked, setLinked] = useState<boolean | null>(null)
-  // 同步方式：一开始谁都不选，把所有方式列出来让用户挑（默认配置里的坚果云地址不算“选过”）
   type Method = 'onedrive' | (typeof DAV_PRESETS)[number]['id'] | 'custom'
-  const [method, setMethod] = useState<Method | null>(null)
+  // 同步方式：一开始谁都不选，把所有方式列出来让用户挑（默认配置里的坚果云地址不算“选过”）。
+  // 已经开着同步（从“关于”里重看引导）时，选中正在用的那种，并显示为已连接
+  const [method, setMethod] = useState<Method | null>(() => {
+    if (!sync.enabled) return null
+    if (sync.provider === 'onedrive') return sync.odRefresh ? 'onedrive' : null
+    if (!sync.url || !sync.username || !sync.password) return null
+    return DAV_PRESETS.find(p => sync.url.replace(/\/+$/, '') === p.url.replace(/\/+$/, ''))?.id ?? 'custom'
+  })
+  const [linked, setLinked] = useState<boolean | null>(() => (method ? true : null))
+  const [testing, setTesting] = useState(false)
   const [loggingIn, setLoggingIn] = useState(false)
+  /** 每次切换方式、发起连接都加一：旧的连接/登录结果回来时已经过期，丢掉 */
+  const req = useRef(0)
+  const loggingRef = useRef(false)
   const filled = !!(sync.url && sync.username && sync.password)
+
+  /** 正在浏览器里登录 OneDrive：取消它（切换方式、翻页、离开引导时） */
+  const stopLogin = () => {
+    req.current++
+    setTesting(false)
+    if (loggingRef.current) {
+      loggingRef.current = false
+      useStore.getState().cancelOneDriveLogin()
+      setLoggingIn(false)
+    }
+  }
+  useEffect(() => stopLogin, [])
+  /** 改了账号、密码等：之前的连接不算数了，先关掉同步，等重新连接 */
+  const edit = (patch: Partial<typeof sync>) => {
+    req.current++
+    setTesting(false)
+    if (linked) updateSync({ ...patch, enabled: false })
+    else updateSync(patch)
+    setLinked(null)
+  }
   const pick = (m: Method) => {
+    if (m === method) return
+    stopLogin()
     setMethod(m)
     setLinked(null)
-    if (m === 'onedrive') return updateSync({ provider: 'onedrive' })
+    if (m === 'onedrive') return updateSync({ provider: 'onedrive', enabled: false })
     const p = DAV_PRESETS.find(x => x.id === m)
-    updateSync({ provider: 'webdav', url: p ? p.url : '' })
+    updateSync({ provider: 'webdav', url: p ? p.url : '', enabled: false })
   }
   const loginOD = async () => {
+    const my = ++req.current
+    loggingRef.current = true
     setLoggingIn(true)
+    setLinked(null)
     const ok = await useStore.getState().loginOneDrive(sync.odClientId ?? '')
+    if (my !== req.current) return // 已经取消或换了方式
+    loggingRef.current = false
     setLoggingIn(false)
     setLinked(ok)
   }
 
   const finish = () => {
+    stopLogin()
     savedStep = 0
     updateSettings(s => ({ ...s, onboarded: true }))
   }
   const connect = async () => {
+    const my = ++req.current
     setTesting(true)
     const ok = await useStore.getState().testSync()
+    if (my !== req.current) return
     setTesting(false)
     setLinked(ok)
     if (ok) {
@@ -191,9 +231,11 @@ export default function Onboarding() {
               <div className="onb-field column">
                 <span>{tr('同步方式')}</span>
                 <div className="chips">
-                  <button className={`chip ${method === 'onedrive' ? 'on' : ''}`} onClick={() => pick('onedrive')}>
-                    <span>OneDrive</span>
-                  </button>
+                  {isTauri && (
+                    <button className={`chip ${method === 'onedrive' ? 'on' : ''}`} onClick={() => pick('onedrive')}>
+                      <span>OneDrive</span>
+                    </button>
+                  )}
                   {DAV_PRESETS.map(p => (
                     <button key={p.id} className={`chip ${method === p.id ? 'on' : ''}`} onClick={() => pick(p.id)}>
                       <span>{tr(p.name)}</span>
@@ -214,20 +256,25 @@ export default function Onboarding() {
                     autoCapitalize="off"
                     autoComplete="off"
                     spellCheck={false}
-                    onChange={e => (setLinked(null), updateSync({ odClientId: e.target.value.trim() }))}
+                    disabled={loggingIn}
+                    onChange={e => edit({ odClientId: e.target.value.trim(), odRefresh: undefined })}
                   />
                   <small className="onb-hint">{tr('在 Azure「应用注册」里创建一个应用得到；重定向 URI 选“移动和桌面应用程序”，填 http://localhost。')}</small>
                   <div className="onb-sync-row">
                     {loggingIn ? (
-                      <button className="btn" onClick={() => (useStore.getState().cancelOneDriveLogin(), setLoggingIn(false))}>
-                        {tr('取消登录')}
-                      </button>
+                      <>
+                        <button className="btn" onClick={stopLogin}>
+                          {tr('取消登录')}
+                        </button>
+                        <small className="onb-hint">{tr('在浏览器里登录…')}</small>
+                      </>
                     ) : (
                       <button className="btn" disabled={!sync.odClientId || linked === true} onClick={loginOD}>
                         {linked && <IconCheck style={{ color: 'var(--sage)' }} />}
                         {linked ? tr('已登录：{name}', { name: sync.odAccount || 'OneDrive' }) : linked === false ? tr('登录失败，重试') : tr('登录 OneDrive')}
                       </button>
                     )}
+                    {linked === false && <small className="onb-err">{tr('请检查客户端 ID 和 Azure 里的重定向 URI')}</small>}
                   </div>
                 </>
               )}
@@ -241,7 +288,7 @@ export default function Onboarding() {
                       aria-label={tr('服务器地址')}
                       autoCapitalize="off"
                       spellCheck={false}
-                      onChange={e => (setLinked(null), updateSync({ url: e.target.value.trim() }))}
+                      onChange={e => edit({ url: e.target.value.trim() })}
                     />
                   )}
                   <input
@@ -252,7 +299,7 @@ export default function Onboarding() {
                     autoCapitalize="off"
                     autoComplete="off"
                     spellCheck={false}
-                    onChange={e => (setLinked(null), updateSync({ username: e.target.value.trim() }))}
+                    onChange={e => edit({ username: e.target.value.trim() })}
                   />
                   <input
                     className="field"
@@ -261,7 +308,7 @@ export default function Onboarding() {
                     placeholder={tr('密码（应用密码）')}
                     aria-label={tr('密码（应用密码）')}
                     autoComplete="off"
-                    onChange={e => (setLinked(null), updateSync({ password: e.target.value }))}
+                    onChange={e => edit({ password: e.target.value })}
                   />
                   <div className="onb-sync-row">
                     <button className="btn" disabled={!filled || testing || linked === true} onClick={connect}>
