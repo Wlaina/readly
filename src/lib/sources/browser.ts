@@ -57,16 +57,18 @@ const waiting = new Map<string, (raw: string) => void>()
 function androidLoad(url: string, script: string, timeoutMs: number, desktop: boolean, action: string, images: boolean, slot: number): Promise<string> {
   const b = bridge()
   ;(window as any).__readlyBrowserDone ??= (id: string) => {
+    // 先取走再看有没有人等：没人等了也要取，否则整页内容一直留在原生层的内存里
+    const raw = b.browserTake(id)
     const done = waiting.get(id)
     waiting.delete(id)
-    done?.(b.browserTake(id))
+    done?.(raw)
   }
   const id = `b${++seq}`
   return new Promise(resolve => {
-    // 保险：原生那边万一没回结果，也不能让下载永远卡在这一页
+    // 保险：原生那边万一没回结果，也不能让下载永远卡在这一页（人机验证最多给 5 分钟，不能比它短）
     const guard = setTimeout(() => {
       if (waiting.delete(id)) resolve('ERR:网页加载超时')
-    }, timeoutMs + 60_000)
+    }, timeoutMs + 330_000)
     waiting.set(id, raw => {
       clearTimeout(guard)
       resolve(raw)
@@ -120,24 +122,31 @@ const nextAt = new Map<RegExp, number>()
 async function rateLimit(url: string, signal?: AbortSignal, gapOverride?: number) {
   const rule = MIN_GAP.find(([re]) => re.test(url))
   if (!rule) return
+  if (signal?.aborted) throw new DOMException('cancelled', 'AbortError')
   const [re, ruleGap] = rule
   const gap = gapOverride ?? ruleGap
   const now = Date.now()
   const at = Math.max(now, nextAt.get(re) ?? 0)
   nextAt.set(re, at + gap)
   if (at > now) {
-    await new Promise<void>((resolve, reject) => {
-      const t = setTimeout(resolve, at - now)
-      signal?.addEventListener(
-        'abort',
-        () => {
-          clearTimeout(t)
-          reject(new DOMException('cancelled', 'AbortError'))
-        },
-        { once: true },
-      )
-    })
+    await sleep(at - now, signal)
   }
+}
+
+/** 等一会儿；中途取消就立刻抛出。等完把监听摘掉：一次下载几百章共用一个信号，不摘会越积越多 */
+export function sleep(ms: number, signal?: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) return reject(new DOMException('cancelled', 'AbortError'))
+    const stop = () => {
+      clearTimeout(t)
+      reject(new DOMException('cancelled', 'AbortError'))
+    }
+    const t = setTimeout(() => {
+      signal?.removeEventListener('abort', stop)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', stop, { once: true })
+  })
 }
 
 async function loadPageOnce(url: string, o: LoadOptions): Promise<LoadedPage> {
@@ -178,12 +187,14 @@ async function loadPageOnce(url: string, o: LoadOptions): Promise<LoadedPage> {
       waitAll: !!o.waitAll,
     })
   })()
-  const r = o.signal
-    ? await Promise.race([
-        work,
-        new Promise<never>((_, reject) => o.signal!.addEventListener('abort', () => reject(new DOMException('cancelled', 'AbortError')), { once: true })),
-      ])
-    : await work
+  let stop: (() => void) | undefined
+  const gone = new Promise<never>((_, reject) => {
+    stop = () => reject(new DOMException('cancelled', 'AbortError'))
+    o.signal?.addEventListener('abort', stop, { once: true })
+  })
+  // 先取消、后出错的那个没人接：接住，免得日志里多一条“未处理的异常”
+  work.catch(() => {})
+  const r = await Promise.race([work, gone]).finally(() => o.signal?.removeEventListener('abort', stop!))
   const doc = r.html ? new DOMParser().parseFromString(r.html, 'text/html') : document.implementation.createHTMLDocument('')
   // 让相对地址按网页的真实地址解析
   const base = doc.createElement('base')

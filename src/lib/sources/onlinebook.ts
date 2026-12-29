@@ -4,11 +4,13 @@
  * 书架上有一条隐藏的记录（BookRecord.online，没有书籍文件，随书架同步），进度、书签、划线、笔记、统计都记在它上面，
  * 和本地书用的是同一套阅读器、同一套外观与操作。
  */
+import { enterReader } from '../hooks'
 import { useStore } from '../store'
 import { tr } from '../i18n'
 import type { BookRecord } from '../types'
 import type { ChapterBlock, SourceChapter, SourceVolume } from './types'
 import {
+  loadOnline,
   ensureOnlineBook,
   getOnlineChapter,
   loadOnlineImage,
@@ -48,7 +50,7 @@ export async function openOnlineInReader(meta: OnlineBookMeta, volumes?: SourceV
     }),
   )
   markOnlineOpened(key)
-  st.openReader(hash)
+  enterReader(hash)
 }
 
 /** 给阅读引擎的虚拟书（结构同 lib/txt.ts 的 makeTxtBook） */
@@ -56,6 +58,8 @@ export async function makeOnlineBook(rec: BookRecord) {
   const ref = rec.online!
   const src = sourceOf(ref.kind)
   const key = onlineKey(ref.kind, ref.id)
+  // 刚启动就回到在线书时，在线书架可能还没从磁盘读出来：等它，不然会以为没有目录、重新联网去抓（断网就打不开）
+  await loadOnline()
   let volumes = useOnline.getState().books[key]?.volumes
   if (!volumes?.length) {
     volumes = await src.getVolumes(ref.id)
@@ -66,6 +70,7 @@ export async function makeOnlineBook(rec: BookRecord) {
 
   const urls = new Map<number, string>()
   const html = new Map<number, Promise<string>>()
+  let destroyed = false
 
   const build = (index: number): Promise<string> => {
     let p = html.get(index)
@@ -110,13 +115,16 @@ export async function makeOnlineBook(rec: BookRecord) {
     // 章节长度事先不知道：按一章约 1 万字估算（只影响进度百分比的精度）
     size: 30000,
     load: async () => {
-      // 在线书架上显示“读到哪一章”
-      const { vi, vol, ch } = flat[index]
-      saveOnlineProgress(key, { vol: vi, ch: vol.chapters.indexOf(ch), ratio: 0, chapterId: ch.id })
       let url = urls.get(index)
       if (!url) {
-        url = URL.createObjectURL(new Blob([await build(index)], { type: 'text/html;charset=utf-8' }))
-        urls.set(index, url)
+        const text = await build(index)
+        // 抓取期间别处已经载入过、或书已经合上：不再新建一份没人释放的地址
+        url = urls.get(index)
+        if (!url) {
+          url = URL.createObjectURL(new Blob([text], { type: 'text/html;charset=utf-8' }))
+          if (destroyed) URL.revokeObjectURL(url)
+          else urls.set(index, url)
+        }
       }
       return url
     },
@@ -124,6 +132,8 @@ export async function makeOnlineBook(rec: BookRecord) {
       const url = urls.get(index)
       if (url) URL.revokeObjectURL(url)
       urls.delete(index)
+      // 章节正文另有缓存（内存 + 磁盘），这里不用一直留着整页网页
+      html.delete(index)
     },
     createDocument: async () => new DOMParser().parseFromString(await build(index), 'text/html'),
   }))
@@ -146,7 +156,13 @@ export async function makeOnlineBook(rec: BookRecord) {
     getTOCFragment: (doc: Document) => doc.body,
     isExternal: (uri: string) => /^\w+:/i.test(uri),
     getCover: () => null,
+    /** 翻到了第几章（阅读器通知）：在线书架上显示“读到哪一章”。提前载入相邻章节不算 */
+    onSection: (index: number) => {
+      const it = flat[index]
+      if (it) saveOnlineProgress(key, { vol: it.vi, ch: it.vol.chapters.indexOf(it.ch), ratio: 0, chapterId: it.ch.id })
+    },
     destroy: () => {
+      destroyed = true
       for (const url of urls.values()) URL.revokeObjectURL(url)
       urls.clear()
       html.clear()

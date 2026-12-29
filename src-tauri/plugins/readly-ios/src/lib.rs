@@ -33,6 +33,7 @@ const METHODS: &[&str] = &[
     "copyFolderFile",
     "releaseFolder",
     "copyText",
+    "watchNetwork",
 ];
 
 #[cfg(target_os = "ios")]

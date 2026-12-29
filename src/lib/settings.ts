@@ -3,6 +3,7 @@ import type { CustomFont } from './types'
 import { deviceClass } from './device'
 import type { Motion, MotionSpeed } from './motion'
 import type { Lang } from './i18n'
+import { DEFAULT_EINK, einkBookCSS, type EinkConfig } from './eink'
 
 export type ReaderThemeId =
   | 'parchment'
@@ -237,6 +238,10 @@ export interface Settings {
   openFile: 'ask' | 'upload' | 'local'
   /** 书架每排几本：1 为单本轮播 */
   shelfColumns: number
+  /** 墨水屏模式：只属于这台设备，不随设置同步 */
+  eink: EinkConfig
+  /** 改过的键盘快捷键（动作 → 按键），见 lib/shortcuts.ts */
+  shortcuts?: Record<string, string[]>
   reading: ReadingStyle
   behavior: Behavior
   updatedAt: number
@@ -266,6 +271,7 @@ export const DEFAULT_SETTINGS: Settings = {
   accent: 'terracotta',
   openFile: 'ask',
   shelfColumns: deviceClass === 'mobile' ? 3 : 6,
+  eink: DEFAULT_EINK,
   reading: {
     theme: 'parchment',
     darkTheme: 'night',
@@ -340,6 +346,7 @@ export function mergeSettings(saved: Partial<Settings> | null | undefined): Sett
     ...DEFAULT_SETTINGS,
     ...saved,
     ...(legacyTheme ? { appTheme: 'system' as const } : {}),
+    eink: { ...DEFAULT_EINK, ...saved?.eink },
     reading: { ...DEFAULT_SETTINGS.reading, ...saved?.reading, ...(legacyTheme ? { autoDark: false } : {}) },
     behavior,
   }
@@ -351,7 +358,7 @@ export function activeReaderTheme(style: ReadingStyle): ReaderTheme {
 }
 
 /** 生成注入书页 iframe 的 CSS */
-export function bookCSS(style: ReadingStyle, theme: ReaderTheme, customFonts: CustomFont[], forceLayout: boolean) {
+export function bookCSS(style: ReadingStyle, theme: ReaderTheme, customFonts: CustomFont[], forceLayout: boolean, eink: EinkConfig | null = null) {
   const font = resolveFont(style.font, customFonts, true)
   const layout = style.overrideLayout || forceLayout
   const colors = style.overrideColors
@@ -400,5 +407,5 @@ img, svg, video { max-width: 100%; height: auto; object-fit: contain; ${theme.da
 pre { white-space: pre-wrap !important; }
 ::selection { background: ${theme.link}44; }
 aside[epub|type~="footnote"], aside[epub|type~="endnote"], aside[epub|type~="note"], aside[epub|type~="rearnote"] { display: none; }
-`
+${eink ? einkBookCSS(eink) : ''}`
 }

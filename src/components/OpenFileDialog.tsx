@@ -9,8 +9,12 @@ import { tr } from '../lib/i18n'
  * 处理“用 Readly 打开”的文件：
  * 已在书架上的直接打开；新书按设置（或询问）决定是否上传云端。
  */
-export default function OpenFileDialog({ paths, onDone }: { paths: string[]; onDone: () => void }) {
+export default function OpenFileDialog({ paths, onDone }: { paths: string[]; onDone: (count: number) => void }) {
   const [files, setFiles] = useState<File[] | null>(null)
+  /** 这一批里已经在书架上的书 */
+  const [had, setHad] = useState<string[]>([])
+  /** 这一批有几个文件：处理期间又打开的文件不算在内，留给下一批 */
+  const [count] = useState(paths.length)
   const [busy, setBusy] = useState(false)
   const [remember, setRemember] = useState(false)
   const started = useRef(false)
@@ -22,7 +26,7 @@ export default function OpenFileDialog({ paths, onDone }: { paths: string[]; onD
     const st = useStore.getState()
     const added = fresh.length ? await st.importFiles(fresh, { localOnly, silent: true }) : []
     const first = known[0] ?? added[0]?.hash
-    onDone()
+    onDone(count)
     if (first) enterReader(first)
   }
 
@@ -33,7 +37,7 @@ export default function OpenFileDialog({ paths, onDone }: { paths: string[]; onD
       const st = useStore.getState()
       const loaded: File[] = []
       const known: string[] = []
-      for (const p of paths) {
+      for (const p of paths.slice(0, count)) {
         try {
           const f = await readOpenedFile(p)
           const hash = await hashBytes(new Uint8Array(await f.arrayBuffer()))
@@ -48,18 +52,31 @@ export default function OpenFileDialog({ paths, onDone }: { paths: string[]; onD
       if (!loaded.length || !syncReady || mode !== 'ask') {
         await finish(loaded, !syncReady || mode === 'local', known)
       } else {
+        setHad(known)
         setFiles(loaded)
       }
     })()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // Esc 取消
+  useEffect(() => {
+    if (!files) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || busy) return
+      e.preventDefault()
+      onDone(count)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [files, busy, onDone, count])
+
   if (!files) return null
 
   const choose = async (localOnly: boolean) => {
     setBusy(true)
     if (remember) useStore.getState().updateSettings(s => ({ ...s, openFile: localOnly ? 'local' : 'upload' }))
-    await finish(files, localOnly, [])
+    await finish(files, localOnly, had)
   }
 
   return (
@@ -67,6 +84,9 @@ export default function OpenFileDialog({ paths, onDone }: { paths: string[]; onD
       <div className="scrim dim" style={{ zIndex: 90 }} />
       <div
         className="glass open-file-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label={tr('用 Readly 打开')}
         style={{
           position: 'fixed',
           zIndex: 91,
@@ -89,6 +109,9 @@ export default function OpenFileDialog({ paths, onDone }: { paths: string[]; onD
           {tr('记住我的选择（可在设置里修改）')}
         </label>
         <div className="btn-row" style={{ justifyContent: 'flex-end' }}>
+          <button className="btn ghost" disabled={busy} onClick={() => onDone(count)}>
+            {tr('取消')}
+          </button>
           <button className="btn" disabled={busy} onClick={() => choose(true)}>
             {tr('仅本机阅读')}
           </button>

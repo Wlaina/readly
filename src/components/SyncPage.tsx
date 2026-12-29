@@ -240,7 +240,7 @@ export default function SyncPage() {
           <Row label={tr('阅读进度、书签与阅读时长')} hint={tr('始终同步；进度以最近一次阅读为准，书签自动合并，各设备的阅读时长累加')}>
             <span style={{ color: 'var(--sage)', fontSize: 13 }}>{tr('始终开启')}</span>
           </Row>
-          <Row label={tr('书籍文件')} hint={tr('上传本机导入的书，另一台设备会自动下载')}>
+          <Row label={tr('书籍文件')} hint={tr('上传本机导入的书，其他设备可以下载')}>
             <Toggle on={sync.syncFiles} onChange={v => updateSync({ syncFiles: v })} />
           </Row>
           <Row label={tr('自动导入云端新书')} hint={tr('把 EPUB / TXT 直接放进云端 {dir} 目录，同步时会自动加入书架', { dir: sync.root || '/Readly' })}>
@@ -265,6 +265,27 @@ export default function SyncPage() {
             />
           </Row>
         </Card>
+
+        {sync.syncFiles && (
+          <Card title={tr('流量与下载')}>
+            {deviceClass === 'mobile' && (
+              <Row label={tr('省流模式')} hint={tr('只同步阅读进度、书签和时长（每次几 KB）；书籍文件等连上 Wi‑Fi 再传，点开的书除外')}>
+                <Segmented
+                  value={sync.dataSaver ?? 'auto'}
+                  options={[
+                    ['auto', tr('用流量时')],
+                    ['on', tr('一直')],
+                    ['off', tr('关闭')],
+                  ]}
+                  onChange={v => (updateSync({ dataSaver: v }), v !== 'on' && configured && sync.enabled && runSync())}
+                />
+              </Row>
+            )}
+            <Row label={tr('自动下载云端的书')} hint={tr('关掉后书架上仍能看到所有书，点开哪本下哪本')}>
+              <Toggle on={sync.autoDownload !== false} onChange={v => (updateSync({ autoDownload: v }), configured && sync.enabled && runSync())} />
+            </Row>
+          </Card>
+        )}
 
         {syncLog.length > 0 && (
           <Card title={tr('同步日志')}>

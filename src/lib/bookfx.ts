@@ -6,13 +6,16 @@
  * - 合上：阅读页淡出，露出同色的纸，纸缩回封面的位置，同时封面合上。
  * 找不到封面（书不在屏幕上、从“打开方式”进来等）或关闭了动画时，退回简单的淡入淡出。
  */
+import { motionScale } from './motion'
 import { useStore } from './store'
 import { activeReaderTheme } from './settings'
 
-export const OPEN_MS = 540
-export const CLOSE_MS = 460
+const OPEN_MS = 540
+const CLOSE_MS = 460
 /** 没有翻书动画时，阅读页淡入淡出的时长 */
-export const FADE_MS = 220
+const FADE_MS = 220
+/** 按“动画速度”换算后的淡入淡出时长 */
+export const fadeMs = () => FADE_MS * motionScale()
 
 let box: HTMLElement | null = null
 let hidden: HTMLElement | null = null
@@ -64,6 +67,10 @@ function build(hash: string) {
   const cover = el.cloneNode(true) as HTMLElement
   cover.removeAttribute('style')
   cover.className = 'cover book-fx-cover'
+  // 圆角照抄（单本模式的封面圆角更大），阴影由下面那张纸负责：和真封面交接时看不出换了一张
+  const radius = getComputedStyle(el).borderRadius
+  cover.style.borderRadius = page.style.borderRadius = radius
+  cover.style.boxShadow = 'none'
   cover.querySelectorAll('.check, .badge').forEach(n => n.remove())
   box.append(page, cover)
   document.body.append(box)
@@ -76,13 +83,20 @@ function build(hash: string) {
   return { box, cover, full: `translate3d(${dx}px, ${dy}px, 0) scale(${scale})` }
 }
 
+/** 阅读页已经完全盖住书架了吗（还在加载阅读器代码、还在淡入时都不算） */
+export function readerCovers() {
+  const page = document.querySelector<HTMLElement>('.reader:not(.reader-fallback)')
+  return !!page && getComputedStyle(page).opacity === '1'
+}
+
 /** 打开书的动画。返回动画时长（毫秒）；返回 0 表示没有翻书动画，调用方按简单淡入处理 */
 export function openFx(hash: string): number {
   if (!enabled()) return 0
   const fx = build(hash)
   if (!fx) return 0
+  const ms = OPEN_MS * motionScale()
   fx.box.animate([{ transform: 'translate3d(0, 0, 0) scale(1)' }, { transform: fx.full }], {
-    duration: OPEN_MS,
+    duration: ms,
     easing: 'cubic-bezier(.32, .08, .24, 1)',
     fill: 'forwards',
   })
@@ -92,12 +106,23 @@ export function openFx(hash: string): number {
       { transform: 'rotateY(-88deg)', opacity: 1, offset: 0.62 },
       { transform: 'rotateY(-130deg)', opacity: 0 },
     ],
-    { duration: OPEN_MS * 0.86, easing: 'cubic-bezier(.4, 0, .3, 1)', fill: 'forwards' },
+    { duration: ms * 0.86, easing: 'cubic-bezier(.4, 0, .3, 1)', fill: 'forwards' },
   )
   // 真正的阅读页在动画的最后一段淡入，盖在这层上面
-  document.documentElement.style.setProperty('--reader-in-delay', `${OPEN_MS - FADE_MS}ms`)
-  timer = setTimeout(cleanup, OPEN_MS + 120)
-  return OPEN_MS
+  document.documentElement.style.setProperty('--reader-in-delay', `${ms - fadeMs()}ms`)
+  // 铺满的纸要一直垫到阅读页真的盖住为止：第一次开书要加载阅读器、机器又慢时，阅读页会来得晚，
+  // 到点就撤的话书架会闪回来一下
+  const started = performance.now()
+  const settle = () => {
+    if (box !== fx.box) return
+    // 纸已经铺满，晚到的阅读页不用再等，直接淡入
+    document.documentElement.style.removeProperty('--reader-in-delay')
+    if (readerCovers() || !useStore.getState().reading || performance.now() - started > 8000) {
+      requestAnimationFrame(() => requestAnimationFrame(() => box === fx.box && cleanup()))
+    } else timer = setTimeout(settle, 60)
+  }
+  timer = setTimeout(settle, ms + 120)
+  return ms
 }
 
 /** 合上书的动画（此时书架已经显示出来）。返回时长；0 表示没有翻书动画 */
@@ -105,8 +130,9 @@ export function closeFx(hash: string): number {
   if (!enabled()) return 0
   const fx = build(hash)
   if (!fx) return 0
+  const ms = CLOSE_MS * motionScale()
   fx.box.animate([{ transform: fx.full }, { transform: 'translate3d(0, 0, 0) scale(1)' }], {
-    duration: CLOSE_MS,
+    duration: ms,
     easing: 'cubic-bezier(.5, 0, .2, 1)',
     fill: 'both',
   })
@@ -116,10 +142,18 @@ export function closeFx(hash: string): number {
       { transform: 'rotateY(-88deg)', opacity: 1, offset: 0.3 },
       { transform: 'rotateY(0deg)', opacity: 1 },
     ],
-    { duration: CLOSE_MS, easing: 'cubic-bezier(.3, 0, .2, 1)', fill: 'both' },
+    { duration: ms, easing: 'cubic-bezier(.3, 0, .2, 1)', fill: 'both' },
   )
-  timer = setTimeout(cleanup, CLOSE_MS + 20)
-  return CLOSE_MS
+  // 藏着的封面重新显示时要重画一次，会晚一两帧：先让它在动画图层底下画好，再撤图层，否则中间会空一下
+  timer = setTimeout(() => {
+    hidden?.style.removeProperty('visibility')
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (box !== fx.box) return
+      fx.box.firstElementChild?.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 80, fill: 'forwards' })
+      timer = setTimeout(cleanup, 90)
+    }))
+  }, ms + 10)
+  return ms
 }
 
 /** 最近一次打开书时用了多长的动画（App 据此决定什么时候把书架藏起来） */

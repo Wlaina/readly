@@ -80,7 +80,10 @@ fn take_open_files(app: tauri::AppHandle, state: tauri::State<OpenFiles>) -> Vec
     // 安卓：MainActivity 把 content:// 文件复制到 cache/open-files，并把路径写进 pending.txt
     #[cfg(target_os = "android")]
     if let Ok(cache) = app.path().app_cache_dir() {
-        let list = cache.join("open-files").join("pending.txt");
+        // 先改名再读：读完再删的话，这之间新写进来的路径会被一起删掉
+        let dir = cache.join("open-files");
+        let list = dir.join("pending.taken.txt");
+        let _ = std::fs::rename(dir.join("pending.txt"), &list);
         if let Ok(text) = std::fs::read_to_string(&list) {
             let _ = std::fs::remove_file(&list);
             let found: Vec<String> = text
@@ -198,8 +201,19 @@ fn replace_file(tmp: &Path, target: &Path) -> Result<(), String> {
         return Ok(());
     }
     let r = std::fs::copy(tmp, target).map(|_| ()).map_err(|e| e.to_string());
-    let _ = std::fs::remove_file(tmp);
+    // 复制失败时留着临时文件：正式文件可能已经写坏，完整内容只剩这一份了
+    if r.is_ok() {
+        let _ = std::fs::remove_file(tmp);
+    }
     r
+}
+
+/// 临时文件名：在原文件名后面加后缀（“书.epub”和“书.txt”放在一起时不会用到同一个临时文件）
+fn tmp_path(target: &Path, ext: &str) -> PathBuf {
+    let mut name = target.file_name().unwrap_or_default().to_os_string();
+    name.push(".");
+    name.push(ext);
+    target.with_file_name(name)
 }
 
 /// 递归列出文件夹里的 epub / txt
@@ -247,7 +261,7 @@ fn write_folder_file(request: tauri::ipc::Request<'_>) -> Result<FolderEntry, St
     if !target.starts_with(&root) || !is_book(&target) || !target.is_file() {
         return Err("不允许写入该文件".into());
     }
-    let tmp = target.with_extension("readly-tmp");
+    let tmp = tmp_path(&target, "readly-tmp");
     std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
     replace_file(&tmp, &target)?;
     let md = std::fs::metadata(&target).map_err(|e| e.to_string())?;
@@ -296,7 +310,7 @@ fn create_folder_file(request: tauri::ipc::Request<'_>) -> Result<FolderEntry, S
         target = root.join(format!("{stem} ({n}).{ext}"));
         n += 1;
     }
-    let tmp = target.with_extension("readly-tmp");
+    let tmp = tmp_path(&target, "readly-tmp");
     std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
     replace_file(&tmp, &target)?;
     let md = std::fs::metadata(&target).map_err(|e| e.to_string())?;
@@ -347,6 +361,9 @@ async fn fetch_image(url: String, referer: String) -> Result<tauri::ipc::Respons
     if !resp.status().is_success() {
         return Err(format!("HTTP {}", resp.status().as_u16()));
     }
+    if resp.content_length().unwrap_or(0) > 20 * 1024 * 1024 {
+        return Err("图片太大".into());
+    }
     let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
     if bytes.len() > 20 * 1024 * 1024 {
         return Err("图片太大".into());
@@ -360,6 +377,25 @@ async fn fetch_image(url: String, referer: String) -> Result<tauri::ipc::Respons
         return Err("不是图片".into());
     }
     Ok(tauri::ipc::Response::new(bytes.to_vec()))
+}
+
+/// 保存书架、设置等数据文件（应用数据目录下的 xxx.json）：先写临时文件、确认落到磁盘，再换成正式文件。
+/// 直接覆盖原文件的话，写到一半断电 / 被系统杀掉，整个书架就只剩半个文件
+#[tauri::command]
+async fn write_data(app: tauri::AppHandle, file: String, text: String) -> Result<(), String> {
+    use std::io::Write;
+    if !file.ends_with(".json") || !file.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) || file.starts_with('.') {
+        return Err("文件名不合法".into());
+    }
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let target = dir.join(&file);
+    let tmp = tmp_path(&target, "tmp");
+    let mut out = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+    out.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+    let _ = out.sync_all();
+    drop(out);
+    replace_file(&tmp, &target)
 }
 
 /// 应用数据目录里的书籍文件（只允许 books/ 下面的文件）
@@ -377,6 +413,8 @@ fn book_path(app: &tauri::AppHandle, rel: &str) -> Result<PathBuf, String> {
 fn dav_client() -> Result<tauri_plugin_http::reqwest::Client, String> {
     tauri_plugin_http::reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(30))
+        // 一分钟收不到任何数据就算断了：以前切换网络后可能一直卡在“下载中”
+        .read_timeout(std::time::Duration::from_secs(60))
         .build()
         .map_err(|e| e.to_string())
 }
@@ -443,7 +481,7 @@ async fn dav_download(app: tauri::AppHandle, url: String, auth: String, file: St
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let tmp = path.with_extension("readly-part");
+    let tmp = tmp_path(&path, "readly-part");
     let mut out = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
     let mut loaded: u64 = 0;
     let mut last = 0u64;
@@ -788,7 +826,7 @@ fn to_hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 fn from_hex(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
+    if s.len() % 2 != 0 || !s.is_ascii() {
         return None;
     }
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
@@ -973,6 +1011,7 @@ pub fn run() {
             browser_hide,
             browser_cancel,
             fetch_image,
+            write_data,
             dav_upload,
             dav_download,
             oauth_listen,

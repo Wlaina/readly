@@ -2,7 +2,9 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import '../vendor/foliate-js/view.js'
 import { beforeLeave, useStore } from '../lib/store'
 import { openBook } from '../lib/book'
-import { activeReaderTheme, bookCSS, DEFAULT_STATUS, readerTheme, type Behavior, type StatusConfig, type StatusItem, type StatusZone } from '../lib/settings'
+import { bookCSS, DEFAULT_STATUS, readerTheme, type Behavior, type StatusConfig, type StatusItem, type StatusZone } from '../lib/settings'
+import { DEFAULT_EINK, einkTheme, flashScreen, isEink, readerLook } from '../lib/eink'
+import { EinkSlider } from './Eink'
 import { exitReader, formatDuration } from '../lib/hooks'
 import { fadeTransition } from '../lib/motion'
 import Sheet, { type SheetPull } from './Sheet'
@@ -11,7 +13,7 @@ import { guardDocument } from '../lib/appshell'
 import { Overlayer } from '../vendor/foliate-js/overlayer.js'
 import type { Annotation, HighlightColor } from '../lib/types'
 import { emptySearch, HIGHLIGHT_COLORS, NoteDialog, NotesList, SearchSheet, SelectionMenu, type SearchState, type SelectionInfo } from './ReaderTools'
-import { haptic, hasNativeBrightness, setImmersive, setKeepScreenOn, setNativeBrightness, setSystemBarsDark, setVolumeKeys, toggleFullscreen } from '../lib/native'
+import { haptic, hasCutouts, hasNativeBrightness, setImmersive, setKeepScreenOn, setNativeBrightness, setSystemBarsDark, setVolumeKeys, toggleFullscreen } from '../lib/native'
 import { deviceClass } from '../lib/device'
 import type { Progress } from '../lib/types'
 import { AppearanceControls, BehaviorControls } from './ReadingControls'
@@ -35,6 +37,8 @@ import {
 } from './icons'
 import { tr } from '../lib/i18n'
 import { copyText } from '../lib/compat'
+import { pushOverlay } from '../lib/overlay'
+import { actionOf, firstKey, isTyping, pressesControl, type ActionId } from '../lib/shortcuts'
 
 interface Loc {
   fraction: number
@@ -59,10 +63,11 @@ function statusRooms(b: Behavior): [number, number] {
 }
 
 /** 读取刘海/状态栏/手势条占用的安全区高度 */
-function safeInsets() {
+function safeInsets(immersive: boolean) {
+  const v = immersive && hasCutouts() ? 'cut' : 'inset'
   const d = document.createElement('div')
   d.style.cssText =
-    'position:fixed;top:0;left:0;visibility:hidden;pointer-events:none;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)'
+    `position:fixed;top:0;left:0;visibility:hidden;pointer-events:none;padding-top:var(--${v}-top);padding-bottom:var(--${v}-bottom)`
   document.body.append(d)
   const cs = getComputedStyle(d)
   const out = { top: parseFloat(cs.paddingTop) || 0, bottom: parseFloat(cs.paddingBottom) || 0 }
@@ -95,8 +100,21 @@ const Clock = memo(function Clock() {
   const fmt = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   const [t, setT] = useState(fmt)
   useEffect(() => {
-    const id = setInterval(() => setT(fmt()), 20_000)
-    return () => clearInterval(id)
+    // 对准整分钟，一分钟只醒一次（以前每 20 秒醒一次，还会慢半拍）
+    let id: ReturnType<typeof setTimeout>
+    const next = () => {
+      id = setTimeout(() => {
+        setT(fmt())
+        next()
+      }, 60_050 - (Date.now() % 60_000))
+    }
+    next()
+    const onVis = () => !document.hidden && setT(fmt())
+    document.addEventListener('visibilitychange', onVis)
+    return () => {
+      clearTimeout(id)
+      document.removeEventListener('visibilitychange', onVis)
+    }
   }, [])
   return <span>{t}</span>
 })
@@ -106,15 +124,18 @@ function useBattery(enabled: boolean) {
   const [level, setLevel] = useState<{ pct: number; charging: boolean } | null>(null)
   useEffect(() => {
     if (!enabled || !(navigator as any).getBattery) return
+    let alive = true
     let bat: any
     const on = () => setLevel({ pct: Math.round(bat.level * 100), charging: bat.charging })
     ;(navigator as any).getBattery().then((b: any) => {
+      if (!alive) return // 还没取到就已经关掉了：不能再挂监听，挂了就再也摘不掉
       bat = b
       on()
       b.addEventListener('levelchange', on)
       b.addEventListener('chargingchange', on)
-    })
+    }, () => {})
     return () => {
+      alive = false
       bat?.removeEventListener('levelchange', on)
       bat?.removeEventListener('chargingchange', on)
     }
@@ -125,7 +146,7 @@ function useBattery(enabled: boolean) {
 const SessionTime = memo(function SessionTime({ start }: { start: number }) {
   const [, force] = useState(0)
   useEffect(() => {
-    const id = setInterval(() => force(x => x + 1), 30_000)
+    const id = setInterval(() => !document.hidden && force(x => x + 1), 30_000)
     return () => clearInterval(id)
   }, [])
   return <span>{tr('本次 {time}', { time: formatDuration(Date.now() - start) })}</span>
@@ -238,11 +259,15 @@ const ProgressBar = memo(function ProgressBar({
   const hi = fr[loc.section + 1] ?? 1
   const chapterMode = slider && mode === 'chapter' && fr.length > 1 && hi > lo
   const value = chapterMode ? Math.min(1, Math.max(0, (loc.fraction - lo) / (hi - lo))) : loc.fraction
-  const commit = () => {
+  const jump = (to: number) => {
     // 本章模式：换算回全书位置；乘 0.9995 是为了拖到头时停在本章最后，而不是跳进下一章
-    if (drag !== null) viewRef.current?.goToFraction(chapterMode ? lo + drag * (hi - lo) * 0.9995 : drag)
+    viewRef.current?.goToFraction(chapterMode ? lo + to * (hi - lo) * 0.9995 : to)
+  }
+  const commit = () => {
+    if (drag !== null) jump(drag)
     setDrag(null)
   }
+  const eink = useStore(s => !!s.settings.eink?.on)
   // 换了章节或换了模式：丢掉拖到一半的值
   useEffect(() => setDrag(null), [loc.section, mode])
   const pct = ((drag !== null && !chapterMode ? drag : loc.fraction) * 100).toFixed(1)
@@ -279,7 +304,7 @@ const ProgressBar = memo(function ProgressBar({
   const swipe = useRef<{ x: number; id: number } | null>(null)
   const follow = (dx: number, animate: boolean) => {
     const el = labelRef.current
-    if (!el) return
+    if (!el || isEink()) return // 墨水屏：章节名不跟手，松手直接换
     el.style.transition = animate ? 'transform .22s cubic-bezier(.2, .8, .2, 1), opacity .22s' : 'none'
     el.style.transform = dx ? `translate3d(${dx * 0.7}px, 0, 0)` : ''
     el.style.opacity = dx ? String(Math.max(0.25, 1 - Math.abs(dx) / 140)) : ''
@@ -338,17 +363,21 @@ const ProgressBar = memo(function ProgressBar({
           >
             {chapterMode ? tr('本章') : tr('全书')}
           </button>
-          <input
-            type="range"
-            min={0}
-            max={1}
-            step={0.0005}
-            value={drag ?? value}
-            onChange={e => setDrag(Number(e.target.value))}
-            onPointerUp={commit}
-            onKeyUp={commit}
-            aria-label={chapterMode ? tr('本章进度') : tr('全书进度')}
-          />
+          {eink ? (
+            <EinkSlider label={chapterMode ? tr('本章进度') : tr('全书进度')} value={value} nudge={0.01} onChange={jump} />
+          ) : (
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.0005}
+              value={drag ?? value}
+              onChange={e => setDrag(Number(e.target.value))}
+              onPointerUp={commit}
+              onKeyUp={commit}
+              aria-label={chapterMode ? tr('本章进度') : tr('全书进度')}
+            />
+          )}
           <span className="slider-pct">{Math.round((drag ?? value) * 100)}%</span>
         </div>
       )}
@@ -375,7 +404,9 @@ function TocButton({ onOpen, onPull }: { onOpen: () => void; onPull: (p: SheetPu
     pulledAt.current = Date.now()
     clearTimeout(timer.current)
     haptic(12)
-    onPull({ x: s.x, id: s.id })
+    // 墨水屏：不跟着手指一点点拉出来，直接打开
+    if (isEink()) onOpen()
+    else onPull({ x: s.x, id: s.id })
   }
   return (
     <button
@@ -482,7 +513,11 @@ function ThemeButton({ dark, brightness, onToggle, onPreview, onCommit }: { dark
             clearTimeout(timer.current)
             begin()
           }
-          s.value = Math.min(1, Math.max(0.02, s.base + dx / 240))
+          const next = Math.min(1, Math.max(0.02, s.base + dx / 240))
+          // 墨水屏：一档 10%，不连续变化
+          const v = isEink() ? Math.max(0.02, Math.round(next * 10) / 10) : next
+          if (v === s.value) return
+          s.value = v
           setHud(s.value)
           onPreview(s.value)
         }}
@@ -582,6 +617,26 @@ function TocSheet({
 
 type TocTab = 'toc' | 'marks' | 'notes'
 
+/** “正在打开…”：等得久了才出现。平时一闪而过，反而像多闪了一下 */
+function Waiting({ text, onShow }: { text: string; onShow: () => void }) {
+  const [show, setShow] = useState(false)
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setShow(true)
+      onShow()
+    }, 700)
+    return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  if (!show) return null
+  return (
+    <div className="loading fade-in">
+      <span className="loading-dot" />
+      {text}
+    </div>
+  )
+}
+
 export default function Reader({ hash, closing = false }: { hash: string; closing?: boolean }) {
   const hostRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<any>(null)
@@ -590,6 +645,9 @@ export default function Reader({ hash, closing = false }: { hash: string; closin
   if (!locStore.current) locStore.current = createLocStore()
 
   const [status, setStatus] = useState<'syncing' | 'loading' | 'ready' | 'error'>('loading')
+  // 墨水屏：书排好版之前先不露面，书架留在屏幕上，好了再一次换过去；等得久了才显示“正在打开”
+  const [slow, setSlow] = useState(false)
+  const lurking = isEink() && !slow && (status === 'loading' || status === 'syncing')
   const [error, setError] = useState('')
   const [chrome, setChrome] = useState(false)
   const [panel, setPanelState] = useState<Panel>(null)
@@ -600,7 +658,14 @@ export default function Reader({ hash, closing = false }: { hash: string; closin
   const selRef = useRef<SelectionInfo | null>(null)
   selRef.current = sel
   /** 正在编辑笔记的位置 */
-  const [noteFor, setNoteFor] = useState<SelectionInfo | null>(null)
+  const [noteFor, setNoteForState] = useState<SelectionInfo | null>(null)
+  const dismissNote = useRef<() => void>()
+  /** 写笔记的弹窗也占一条返回键记录：按返回只关弹窗，不退出书 */
+  const setNoteFor = (s: SelectionInfo | null) => {
+    if (!s) return dismissNote.current?.()
+    setNoteForState(s)
+    dismissNote.current = pushOverlay(() => setNoteForState(null))
+  }
   /** 刚点中一个高亮：这次点击不再翻页/呼出菜单 */
   const annoTap = useRef(0)
   const panelRef = useRef<Panel>(null)
@@ -609,19 +674,29 @@ export default function Reader({ hash, closing = false }: { hash: string; closin
    * 打开面板（目录、外观、翻页设置）时压入一条历史记录：安卓返回键先关面板，再按一次才退出书籍。
    * 用手关闭面板时也回退这条记录，保持历史栈干净。
    */
+  /** 正在回退（异步）：完成之前再点一次关闭不能再退一步，否则会直接退出这本书 */
+  const backing = useRef(false)
   const setPanel = useCallback(
     (p: Panel) => {
+      if (backing.current) return
       const open = panelRef.current
       if (p && !open) history.pushState({ reader: hash, panel: p }, '')
       else if (p && open) history.replaceState({ reader: hash, panel: p }, '')
-      else if (!p && open && history.state?.panel) return history.back() // popstate 里再真正关闭
+      else if (!p && open && history.state?.panel) {
+        backing.current = true
+        return history.back() // popstate 里再真正关闭
+      }
       setPanelState(p)
     },
     [hash],
   )
   useEffect(() => {
     const onPop = () => {
-      if (!history.state?.panel) setPanelState(null)
+      backing.current = false
+      if (!history.state?.panel) {
+        setPanelState(null)
+        setTocPull(null) // 不清掉的话，下次用快捷键打开目录会以为还在被手指拉着，停在屏幕外面
+      }
     }
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
@@ -641,10 +716,16 @@ export default function Reader({ hash, closing = false }: { hash: string; closin
   const title = useStore(s => s.library.find(b => b.hash === hash)?.title ?? '')
   const localOnly = useStore(s => s.library.find(b => b.hash === hash)?.localOnly)
   const isOnline = useStore(s => !!s.library.find(b => b.hash === hash)?.online)
-  const reading = useStore(s => s.settings.reading)
-  const behavior = useStore(s => s.settings.behavior)
+  const rawReading = useStore(s => s.settings.reading)
+  const rawBehavior = useStore(s => s.settings.behavior)
+  const einkCfg = useStore(s => s.settings.eink)
+  // 实际生效的设置：墨水屏模式会盖掉配色、动画、翻页方式
+  const { reading, behavior, eink } = useMemo(
+    () => readerLook({ reading: rawReading, behavior: rawBehavior, eink: einkCfg }),
+    [rawReading, rawBehavior, einkCfg],
+  )
   const customFonts = useStore(s => s.customFonts)
-  const theme = activeReaderTheme(reading)
+  const theme = eink ? einkTheme(eink) : readerTheme(reading)
   // 阅读时系统栏跟随阅读背景；开始合上书的那一刻就还原为界面的深浅色（不等退场动画播完）
   useEffect(() => {
     setSystemBarsDark(closing ? document.documentElement.dataset.theme === 'dark' : theme.dark)
@@ -672,8 +753,8 @@ export default function Reader({ hash, closing = false }: { hash: string; closin
   }, [nativeBright, closing])
 
   /* 事件处理器读取最新状态，不触发重渲染 */
-  const live = useRef({ chrome, panel, behavior, closing })
-  live.current = { chrome, panel, behavior, closing }
+  const live = useRef({ chrome, panel, behavior, closing, tocTab, styleTab })
+  live.current = { chrome, panel, behavior, closing, tocTab, styleTab }
   const progressRef = useRef<Progress | null>(null)
   const savedCfi = useRef<string | undefined>(undefined)
   /** 本机最近一次写入进度的时间，用来判断云端进度是否更新 */
@@ -693,14 +774,22 @@ export default function Reader({ hash, closing = false }: { hash: string; closin
   const sessionStart = useRef(Date.now())
   const lastActive = useRef(Date.now())
   const lastTick = useRef(Date.now())
-  const tick = useCallback(() => {
-    const now = Date.now()
-    const dt = Math.min(now - lastTick.current, 60_000)
-    lastTick.current = now
-    if (status !== 'ready' && status !== 'loading') return
-    if (document.visibilityState === 'visible' && now - lastActive.current < 180_000 && dt > 0)
-      useStore.getState().addReadingTime(hash, dt)
-  }, [hash, status])
+  /** 攒着还没记进书架的时长：满一分钟才记一次（每次记都要重写整个书架文件），离开时立刻结清 */
+  const unsaved = useRef(0)
+  const tick = useCallback(
+    (all = true) => {
+      const now = Date.now()
+      const dt = Math.min(now - lastTick.current, 60_000)
+      lastTick.current = now
+      if ((status === 'ready' || status === 'loading') && document.visibilityState === 'visible' && now - lastActive.current < 180_000 && dt > 0)
+        unsaved.current += dt
+      if (unsaved.current >= (all ? 1 : 58_000)) {
+        useStore.getState().addReadingTime(hash, unsaved.current)
+        unsaved.current = 0
+      }
+    },
+    [hash, status],
+  )
   const touch = () => (lastActive.current = Date.now())
 
   const flushProgress = useCallback(() => {
@@ -753,16 +842,16 @@ export default function Reader({ hash, closing = false }: { hash: string; closin
     [turn],
   )
 
+  const noteRef = useRef<SelectionInfo | null>(null)
+  const setNoteForRef = useRef(setNoteFor)
   const handleKey = useCallback(
     (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement
-      const { chrome, panel, behavior, closing } = live.current
+      const { chrome, panel, behavior, closing, tocTab, styleTab } = live.current
       if (closing) return // 正在合上书：不再响应按键
-      const typing = t?.tagName === 'INPUT' || t?.tagName === 'TEXTAREA'
       if (e.key === 'Escape') {
-        // Esc：依次关闭划词菜单 → 面板 → 工具栏，最后退出书籍
-        if (noteRef.current) return
-        if (selRef.current) {
+        // Esc：依次关闭笔记 → 划词菜单 → 面板 → 工具栏，最后退出书籍
+        if (noteRef.current) setNoteForRef.current(null)
+        else if (selRef.current) {
           viewRef.current?.deselect?.()
           setSel(null)
         } else if (panel) setPanel(null)
@@ -771,46 +860,46 @@ export default function Reader({ hash, closing = false }: { hash: string; closin
         e.preventDefault()
         return
       }
-      if (typing) return
-      const k = e.key.toLowerCase()
-      const mod = e.ctrlKey || e.metaKey
-      // 电脑快捷键：打开阅读页的各个二级菜单
-      const shortcut: Record<string, () => void> = {
-        t: () => (setTocTab('toc'), setPanel('toc')),
-        n: () => (setTocTab('notes'), setPanel('toc')),
-        f: () => setPanel('search'),
-        a: () => (setStyleTab('look'), setPanel('style')),
-        o: () => (setStyleTab('behavior'), setPanel('style')),
-        b: () => toggleBookmarkRef.current(),
-        d: () => toggleDarkRef.current(),
-        m: () => setChrome(c => !c),
+      // 正在写笔记、正在输入、焦点在按钮上按 Enter / 空格：都不是快捷键
+      if (noteRef.current || pressesControl(e)) return
+      const typing = isTyping(e.target)
+      if (typing && !e.ctrlKey && !e.metaKey) return
+      const act = actionOf(e, 'reader')
+      if (!act) return
+      const font = (d: number) =>
+        useStore.getState().updateSettings(s => ({ ...s, reading: { ...s.reading, fontSize: Math.min(40, Math.max(12, s.reading.fontSize + d)) } }))
+      /** 同一个键再按一次就关上 */
+      const openToc = (tab: TocTab) => (panel === 'toc' && tocTab === tab ? setPanel(null) : (setTocTab(tab), setPanel('toc')))
+      const openStyle = (tab: 'look' | 'behavior') => (panel === 'style' && styleTab === tab ? setPanel(null) : (setStyleTab(tab), setPanel('style')))
+      const run: Partial<Record<ActionId, () => void>> = {
+        toc: () => openToc('toc'),
+        notes: () => openToc('notes'),
+        search: () => setPanel('search'),
+        look: () => openStyle('look'),
+        behavior: () => openStyle('behavior'),
+        dark: () => toggleDarkRef.current(),
+        fontUp: () => font(1),
+        fontDown: () => font(-1),
+        // 下面这些作用在书页上：面板开着时不响应
+        ...(panel
+          ? {}
+          : {
+              bookmark: () => toggleBookmarkRef.current(),
+              toolbar: () => setChrome(c => !c),
+              nextPage: () => turn('next'),
+              prevPage: () => turn('prev'),
+              turnLeft: () => turn('left'),
+              turnRight: () => turn('right'),
+              nextChapter: () => viewRef.current?.renderer?.nextSection?.(),
+              prevChapter: () => viewRef.current?.renderer?.prevSection?.(),
+            }),
       }
-      if (mod && k === 'f') return e.preventDefault(), shortcut.f()
-      if (mod && k === 'd') return e.preventDefault(), shortcut.b()
-      if (!mod && !e.altKey && shortcut[k]) return e.preventDefault(), shortcut[k]()
-      if (e.key === 'Enter' && !panel) return e.preventDefault(), setChrome(c => !c)
-      switch (e.key) {
-        case 'ArrowLeft':
-          turn('left')
-          break
-        case 'ArrowRight':
-          turn('right')
-          break
-        case 'ArrowUp':
-        case 'PageUp':
-          if (behavior.flow === 'paginated') turn('prev')
-          else return
-          break
-        case 'ArrowDown':
-        case 'PageDown':
-        case ' ':
-          if (behavior.flow === 'paginated') turn('next')
-          else return
-          break
-        default:
-          return
-      }
+      // 上下滚动模式：上下键、翻页键、空格交给网页自己滚
+      if ((act === 'nextPage' || act === 'prevPage') && behavior.flow === 'scrolled' && /^(Arrow|Page| $)/.test(e.key)) return
+      const fn = run[act]
+      if (!fn) return
       e.preventDefault()
+      fn()
     },
     [turn],
   )
@@ -853,10 +942,10 @@ export default function Reader({ hash, closing = false }: { hash: string; closin
 
   /* ---------- 安卓沉浸模式 ---------- */
   useEffect(() => {
-    if (!behavior.immersive || closing) return
+    if (!behavior.immersive || closing || lurking) return
     setImmersive(true)
     return () => setImmersive(false)
-  }, [behavior.immersive, closing])
+  }, [behavior.immersive, closing, lurking])
 
   /* ---------- 打开书籍 ---------- */
   useEffect(() => {
@@ -868,7 +957,11 @@ export default function Reader({ hash, closing = false }: { hash: string; closin
     let raf = 0
     let secFrac = 0
     let secSize = 0
-    const behaviorFlow = () => useStore.getState().settings.behavior.flow
+    const behaviorFlow = () => readerLook(useStore.getState().settings).behavior.flow
+    /** 墨水屏：上次整屏刷新之后翻了几页 */
+    let turned = 0
+    let lastPage = ''
+    let lastSection = -1
 
     const onDocLoad = (e: CustomEvent) => {
       const doc: Document = e.detail.doc
@@ -941,18 +1034,46 @@ export default function Reader({ hash, closing = false }: { hash: string; closin
       const pages = secSize > 0 && behaviorFlow() === 'paginated' ? Math.max(1, Math.round(1 / secSize)) : 0
       const page = pages ? Math.min(pages, Math.floor(secFrac * pages + 1e-4) + 1) : 0
       pendingLoc = { fraction: fraction ?? 0, chapter: tocItem?.label?.trim() ?? '', tocHref: tocItem?.href ?? '', cfi, page, pages, section: Number(e.detail.section?.current) || 0 }
+      const at = `${e.detail.section?.current}|${page || cfi}`
+      const section = Number(e.detail.section?.current) || 0
+      if (section !== lastSection) book?.onSection?.((lastSection = section))
+      if (at !== lastPage) {
+        const flash = readerLook(useStore.getState().settings).eink?.flash ?? 0
+        if (lastPage && flash && ++turned >= flash) {
+          turned = 0
+          flashScreen()
+        }
+        lastPage = at
+      }
       if (!raf)
         raf = requestAnimationFrame(() => {
           raf = 0
           if (pendingLoc) locStore.current.set(pendingLoc)
         })
-      if (!cfi || cfi === savedCfi.current) return
+      if (!cfi) return
+      if (cfi === savedCfi.current) {
+        // 翻过去又翻回来了：上一页还没来得及保存的进度作废，否则会把“下一页”存成当前进度
+        progressRef.current = null
+        clearTimeout(saveTimer.current)
+        return
+      }
       progressRef.current = { cfi, fraction: fraction ?? 0, chapter: tocItem?.label?.trim(), updatedAt: Date.now() }
       clearTimeout(saveTimer.current)
       saveTimer.current = setTimeout(flushProgress, 1000)
       clearTimeout(syncTimer.current)
       // 停在一页 20 秒后把进度传上去：即使之后应用被系统直接杀掉，云端也只差最后这一小段
       syncTimer.current = setTimeout(() => useStore.getState().syncQuick('push'), 20_000)
+    }
+
+    /** 书还没打开完就退出了：清理时渲染器还没建好，打开完之后要再关一次，否则整本书一直占着内存 */
+    const drop = () => {
+      try {
+        view?.close?.()
+        view?.remove()
+      } catch {
+        /* 已经关过 */
+      }
+      book?.destroy?.()
     }
 
     ;(async () => {
@@ -1016,7 +1137,7 @@ export default function Reader({ hash, closing = false }: { hash: string; closin
           secFrac = Number(ev.detail?.fraction) || 0
           secSize = Number(ev.detail?.size) || 0
         })
-        if (cancelled) return
+        if (cancelled) return drop()
         applyAll()
         setToc(book.toc ?? [])
         // 打开书的这段时间里拉取可能已经完成：直接用最新进度
@@ -1025,7 +1146,7 @@ export default function Reader({ hash, closing = false }: { hash: string; closin
         savedCfi.current = rec.progress?.cfi
         localProgressAt.current = rec.progress?.updatedAt ?? 0
         await view.init({ lastLocation: rec.progress?.cfi, showTextStart: !rec.progress })
-        if (cancelled) return
+        if (cancelled) return drop()
         setStatus('ready')
         lastTick.current = Date.now()
         if (isNewer(rec.progress)) useStore.getState().showToast(tr('已同步另一台设备的进度：{chapter}', { chapter: rec.progress?.chapter ?? '' }))
@@ -1076,11 +1197,16 @@ export default function Reader({ hash, closing = false }: { hash: string; closin
       if (!alive) return
       alive = false
       stopListening()
-      // 书页立刻显示在画布下面（最后一帧的字和书页上的字一模一样、位置重合），下一帧再撤掉画布。
-      // 不做两层同时半透明的交叉淡化：那样文字会先变暗一下
-      setFxHold(false)
+      // 交接时不能让两份字同时看得见：叠在一起会忽然变粗，差半个像素的字还会有重影。
+      // 所以先给画布垫一层不透明的纸色，书页在它底下显示好，再把这层一次撤掉
       const layer = fxLayer.current
-      if (layer) setTimeout(() => layer.replaceChildren(), 80)
+      if (layer?.childElementCount) layer.style.background = 'var(--reader-bg)'
+      setFxHold(false)
+      if (layer)
+        setTimeout(() => {
+          layer.replaceChildren()
+          layer.style.background = ''
+        }, 80)
     }
     // 你点一下、按一下键：不再等特效，直接显示书页（这一下的翻页等操作照常生效）
     const onAny = () => {
@@ -1125,7 +1251,7 @@ export default function Reader({ hash, closing = false }: { hash: string; closin
 
   /* ---------- 计时器 + 切后台/回前台同步 ---------- */
   useEffect(() => {
-    const id = setInterval(tick, 15_000)
+    const id = setInterval(() => tick(false), 15_000)
     let hiddenAt = 0
     const onVis = async () => {
       if (document.visibilityState === 'hidden') {
@@ -1172,8 +1298,8 @@ export default function Reader({ hash, closing = false }: { hash: string; closin
       }
   }, [annotations, status])
 
-  const noteRef = useRef<SelectionInfo | null>(null)
   noteRef.current = noteFor
+  setNoteForRef.current = setNoteFor
   const closeSel = () => {
     viewRef.current?.deselect?.()
     setSel(null)
@@ -1203,14 +1329,14 @@ export default function Reader({ hash, closing = false }: { hash: string; closin
     const view = viewRef.current
     const r = view?.renderer
     if (!r) return
-    const { reading, behavior } = useStore.getState().settings
+    const { reading, behavior, eink } = readerLook(useStore.getState().settings)
     // 直接用本次渲染的深浅色状态；不能读根节点的 data-theme，
     // 因为子组件的 effect 先于 App 的 effect 执行，读到的是上一次的值
-    const th = activeReaderTheme(reading)
+    const th = eink ? einkTheme(eink) : readerTheme(reading)
     r.setAttribute('flow', behavior.flow)
     r.setAttribute('gap', `${reading.marginX}%`)
     // 上下留白至少要容纳页眉页脚 + 刘海/状态栏区域，避免状态栏压到正文
-    const safe = safeInsets()
+    const safe = safeInsets(behavior.immersive)
     const [roomTop, roomBottom] = statusRooms(behavior)
     // 新版引擎上下边距分开设置
     r.setAttribute('margin-top', `${Math.max(reading.marginY, safe.top + roomTop)}px`)
@@ -1218,12 +1344,13 @@ export default function Reader({ hash, closing = false }: { hash: string; closin
     r.setAttribute('max-inline-size', `${reading.maxWidth}px`)
     r.setAttribute('max-column-count', String(reading.columns))
     r.toggleAttribute('animated', behavior.animated)
+    r.toggleAttribute('eink', !!eink)
     view.toggleAttribute('autohide-cursor', behavior.autoHideCursor)
-    r.setStyles?.(bookCSS(reading, th, useStore.getState().customFonts, formatRef.current === 'txt'))
+    r.setStyles?.(bookCSS(reading, th, useStore.getState().customFonts, formatRef.current === 'txt', eink))
   }
   // 只在排版相关的设置真的变了才重新套样式（重排整本书是看得见的）：
   // 亮度、进度条开关这类与排版无关的设置，以及同步后“内容相同的新对象”，都不触发
-  const styleKey = JSON.stringify([{ ...reading, brightness: 0 }, { ...behavior, showSlider: false, sliderMode: 'book', volumeKeys: false, syncOnOpen: false }])
+  const styleKey = JSON.stringify([{ ...reading, brightness: 0 }, { ...behavior, showSlider: false, sliderMode: 'book', volumeKeys: false, syncOnOpen: false }, eink && { ...eink, flash: 0, keys: false }])
   useEffect(() => {
     if (status === 'ready') applyAll()
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1238,8 +1365,8 @@ export default function Reader({ hash, closing = false }: { hash: string; closin
       t = setTimeout(() => {
         const r = viewRef.current?.renderer
         if (!r) return
-        const { reading, behavior } = useStore.getState().settings
-        const safe = safeInsets()
+        const { reading, behavior } = readerLook(useStore.getState().settings)
+        const safe = safeInsets(behavior.immersive)
         const [roomTop, roomBottom] = statusRooms(behavior)
         r.setAttribute('margin-top', `${Math.max(reading.marginY, safe.top + roomTop)}px`)
         r.setAttribute('margin-bottom', `${Math.max(reading.marginY, safe.bottom + roomBottom)}px`)
@@ -1264,6 +1391,7 @@ export default function Reader({ hash, closing = false }: { hash: string; closin
     // 整屏渐变过去（书页、工具栏一起），不再“啪”地一下变色
     fadeTransition(() =>
       useStore.getState().updateSettings(s => {
+        if (s.eink?.on) return { ...s, eink: { ...DEFAULT_EINK, ...s.eink, invert: !s.eink.invert } }
         const r = s.reading
         const isDark = readerTheme(r).dark
         const day = r.dayTheme && !readerTheme(r, r.dayTheme).dark ? r.dayTheme : 'parchment'
@@ -1274,8 +1402,16 @@ export default function Reader({ hash, closing = false }: { hash: string; closin
 
   return (
     <div
-      className={`reader ${theme.dark ? 'theme-dark' : 'theme-light'} ${behavior.flow === 'scrolled' ? 'scrolled' : ''} ${closing ? 'closing' : ''}`}
-      style={{ background: theme.bg, color: theme.fg, '--reader-bg': theme.bg } as React.CSSProperties}
+      className={`reader ${theme.dark ? 'theme-dark' : 'theme-light'} ${behavior.flow === 'scrolled' ? 'scrolled' : ''} ${closing ? 'closing' : ''} ${lurking ? 'lurking' : ''}`}
+      style={
+        {
+          background: theme.bg,
+          color: theme.fg,
+          '--reader-bg': theme.bg,
+          // 页眉页脚也按“系统栏已经藏起来”的样子放，开书后不会再挪一下
+          ...(behavior.immersive && hasCutouts() ? { '--inset-top': 'var(--cut-top)', '--inset-bottom': 'var(--cut-bottom)' } : {}),
+        } as React.CSSProperties
+      }
     >
       <div
         ref={hostRef}
@@ -1289,10 +1425,7 @@ export default function Reader({ hash, closing = false }: { hash: string; closin
       {textFx && <div className="textfx" ref={fxLayer} aria-hidden />}
 
       {(status === 'loading' || status === 'syncing') && (
-        <div className="loading">
-          <span className="loading-dot" />
-          {status === 'syncing' ? tr('正在同步阅读进度…') : tr('正在打开…')}
-        </div>
+        <Waiting text={status === 'syncing' ? tr('正在同步阅读进度…') : tr('正在打开…')} onShow={() => setSlow(true)} />
       )}
       {status === 'error' && (
         <div className="loading" style={{ flexDirection: 'column', gap: 16, padding: 24, textAlign: 'center' }}>
@@ -1321,7 +1454,7 @@ export default function Reader({ hash, closing = false }: { hash: string; closin
         </button>
         <div className="title">{title}</div>
         {deviceClass === 'desktop' && (
-          <button className="icon-btn" aria-label={tr('全屏')} title={tr('全屏（F11）')} onClick={() => toggleFullscreen().catch(() => {})}>
+          <button className="icon-btn" aria-label={tr('全屏')} title={`${tr('全屏')} ${firstKey('fullscreen')}`} onClick={() => toggleFullscreen().catch(() => {})}>
             <IconFullscreen />
           </button>
         )}

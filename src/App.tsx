@@ -10,7 +10,7 @@ import { useTasks } from './lib/tasks'
 import { applyMotion, setMotionSpeed } from './lib/motion'
 import { setLang } from './lib/i18n'
 import { autoCheck } from './lib/updater'
-import { closeFx, FADE_MS, getOpenMs } from './lib/bookfx'
+import { closeFx, fadeMs, getOpenMs, readerCovers } from './lib/bookfx'
 import UpdateBanner from './components/UpdateBanner'
 import Presence from './components/Presence'
 import { setHaptics } from './lib/native'
@@ -22,11 +22,15 @@ import StatsPageView from './components/StatsPage'
 import Dock from './components/Dock'
 import ConfirmDialog from './components/ConfirmDialog'
 import Onboarding from './components/Onboarding'
+import DownloadPrompt from './components/DownloadPrompt'
 import { IconChart, IconCompass, IconFullscreen, IconSettings, IconShelf, IconSync } from './components/icons'
 import SourcesPageView from './components/SourcesPage'
 import { browserSupported } from './lib/sources/browser'
 import { sourceBooks } from './lib/sources/update'
 import { tr } from './lib/i18n'
+import { EinkPager } from './components/Eink'
+import { installEinkTouch } from './lib/einktouch'
+import { actionOf, firstKey, hasOverlay, isTyping, type ActionId } from './lib/shortcuts'
 
 const loadReader = () => import('./components/Reader')
 // 页面和阅读器都包一层 memo：App 因为提示、任务数等变化重渲染时，不连带整页（以及阅读器）一起重算
@@ -49,6 +53,8 @@ const TABS: { id: Tab; label: string; icon: (p: React.SVGProps<SVGSVGElement>) =
   { id: 'settings', label: '设置', icon: IconSettings },
 ]
 
+const TAB_KEYS: Partial<Record<ActionId, Tab>> = { tabShelf: 'shelf', tabSources: 'sources', tabStats: 'stats', tabSync: 'sync', tabSettings: 'settings' }
+
 /**
  * 一个标签页：不活动时隐藏（保留状态与滚动位置），变为活动时只播放一次整页入场动画。
  * 阅读时这些页面也保持挂载（整块隐藏、数据冻结），合上书时书架原样还在，不会重建、不会闪。
@@ -56,7 +62,8 @@ const TABS: { id: Tab; label: string; icon: (p: React.SVGProps<SVGSVGElement>) =
 function TabPane({ active, children }: { active: boolean; children: React.ReactNode }) {
   const ref = useRef<HTMLDivElement>(null)
   const first = useRef(true)
-  const [booting, setBooting] = useState(true)
+  // 只有冷启动要先藏一下；之后第一次打开某个页面直接入场，否则会先空白两帧
+  const [booting, setBooting] = useState(() => document.documentElement.dataset.boot === 'wait')
   useLayoutEffect(() => {
     const el = ref.current
     // 隐藏的页面不能被 Tab 键或读屏聚焦到
@@ -64,7 +71,7 @@ function TabPane({ active, children }: { active: boolean; children: React.ReactN
     if (!el) return
     if (first.current) {
       first.current = false
-      if (!active) return setBooting(false)
+      if (!active || !booting) return setBooting(false)
       // 第一次挂载：先藏着，等真正画出来（两帧之后）再播入场动画。
       // 冷启动时挂载书架很忙，直接播的话动画在第一帧画出来之前就播完了，看起来是“啪”地一下出现
       // 冷启动时和背景、底栏一起入场（等 App 把 data-boot 设为 in）；之后切到新页面时等两帧即可
@@ -108,11 +115,13 @@ function App() {
   const ready = useStore(s => s.ready)
   const reading = useStore(s => s.reading)
   const toast = useStore(s => s.toast)
-  const monet = useStore(s => s.settings.monet)
+  const eink = useStore(s => (s.settings.eink?.on ? (s.settings.eink.gray ? 'gray' : 'color') : ''))
+  const monet = useStore(s => s.settings.monet) && !eink
   const uiFont = useStore(s => s.settings.uiFont)
   const accent = useStore(s => s.settings.accent)
   const accentCustom = useStore(s => s.settings.accentCustom)
-  const motion = useStore(s => s.settings.motion)
+  const motionPref = useStore(s => s.settings.motion)
+  const motion = eink ? 'off' : motionPref
   const motionSpeed = useStore(s => s.settings.motionSpeed ?? 'normal')
   const onboarded = useStore(s => s.settings.onboarded)
   const dockLabels = useStore(s => s.settings.dockLabels ?? true)
@@ -126,11 +135,15 @@ function App() {
   const haptics = useStore(s => s.settings.haptics ?? true)
   const resumeLast = useStore(s => s.settings.resumeLast)
   const [openPaths, setOpenPaths] = useState<string[]>([])
+  /** 正在处理第几批外部文件：处理期间又来的文件留到下一批，不会丢 */
+  const [openBatch, setOpenBatch] = useState(0)
   const [dragging, setDragging] = useState(false)
   const dark = useAppDark()
   const themeMode = useStore(s => s.settings.appTheme)
   const desktop = useDesktopLayout()
-  const runningTasks = useTasks(s => s.tasks.filter(t => t.status === 'running').length)
+  const einkOn = useStore(s => !!s.settings.eink?.on)
+  // 墨水屏：合书后自动同步那一两秒，角标冒出来又消失，白白多刷两次，不显示
+  const runningTasks = useTasks(s => (einkOn ? 0 : s.tasks.filter(t => t.status === 'running').length))
   // 书库：书架上有更新可以追的书的数量
   const sourceUpdates = useStore(s => sourceBooks(s.library).filter(b => b.source!.newVolumes || b.source!.newChapters).length)
 
@@ -161,7 +174,7 @@ function App() {
   useLayoutEffect(() => {
     if (!closing) return
     // 这时书架已经换成最新数据并排好版，可以量出封面现在的位置
-    const ms = closeFx(closing) || FADE_MS
+    const ms = closeFx(closing) || (document.documentElement.dataset.motion === 'off' ? 0 : fadeMs())
     const t = setTimeout(() => setClosing(null), ms)
     return () => clearTimeout(t)
   }, [closing])
@@ -179,18 +192,53 @@ function App() {
       setParked(false)
       return
     }
-    const open = getOpenMs() || FADE_MS
+    const open = getOpenMs() || fadeMs()
     let idle = 0
-    const t1 = setTimeout(() => setCovered(true), open + 40)
-    const t2 = setTimeout(() => {
-      if (typeof requestIdleCallback === 'function') idle = requestIdleCallback(() => setParked(true), { timeout: 4000 })
-      else setParked(true)
-    }, open + 1500)
+    let t2: ReturnType<typeof setTimeout> | undefined
+    // 机器慢、阅读器第一次加载时，阅读页会来得晚：等它真的盖住了再收，否则书架会当着面变样
+    const cover = () => {
+      if (!readerCovers()) return void (t1 = setTimeout(cover, 80))
+      setCovered(true)
+      t2 = setTimeout(() => {
+        if (typeof requestIdleCallback === 'function') idle = requestIdleCallback(() => setParked(true), { timeout: 4000 })
+        else setParked(true)
+      }, 1460)
+    }
+    let t1 = setTimeout(cover, open + 40)
     return () => {
       clearTimeout(t1)
       clearTimeout(t2)
       if (idle && typeof cancelIdleCallback === 'function') cancelIdleCallback(idle)
     }
+  }, [reading])
+  // 开书、合书时系统的状态栏和导航条会收起、放出来，安全边距跟着变，书架就会在淡入淡出的途中上下挪一下。
+  // 阅读期间把书架的边距固定成开书前的数，合上书、系统栏回来之后再放开
+  const appRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const el = appRef.current
+    if (!el) return
+    const free = () => {
+      el.style.removeProperty('--safe-top')
+      el.style.removeProperty('--safe-bottom')
+    }
+    if (!reading) {
+      const t = setTimeout(free, 1000)
+      return () => clearTimeout(t)
+    }
+    if (!el.style.getPropertyValue('--safe-top')) {
+      const probe = document.createElement('div')
+      probe.style.cssText = 'position:fixed;visibility:hidden;padding:var(--safe-top) 0 var(--safe-bottom)'
+      document.body.append(probe)
+      const cs = getComputedStyle(probe)
+      el.style.setProperty('--safe-top', cs.paddingTop)
+      el.style.setProperty('--safe-bottom', cs.paddingBottom)
+      probe.remove()
+    }
+    // 转了屏幕：原来的数不作数了
+    const w = innerWidth
+    const onResize = () => innerWidth !== w && free()
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
   }, [reading])
   const monetHidden = !!reading && covered
   const appHidden = !!reading && parked
@@ -202,20 +250,40 @@ function App() {
   }, [desktop])
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'F11') {
+      const act = actionOf(e, 'global')
+      if (!act || (isTyping(e.target) && !e.ctrlKey && !e.metaKey && !e.altKey && !/^F\d+$/.test(e.key))) return
+      if (act === 'fullscreen') {
         e.preventDefault()
         toggleFullscreen().catch(() => {})
         return
       }
-      // Ctrl+数字：按底栏顺序切换页面（阅读时不响应）
-      if ((e.ctrlKey || e.metaKey) && /^[1-9]$/.test(e.key) && Number(e.key) <= TABS.length && !useStore.getState().reading) {
+      // 切换页面：阅读时、有弹窗或面板盖着时不响应
+      const to = TAB_KEYS[act]
+      if (to && !useStore.getState().reading && !hasOverlay()) {
         e.preventDefault()
-        startTransition(() => setTab(TABS[Number(e.key) - 1].id))
+        startTransition(() => setTab(to))
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
+
+  // 墨水屏模式（样式见 styles-eink.css）；记下来，下次启动第一帧就是白底
+  useLayoutEffect(() => {
+    if (!ready) return
+    const d = document.documentElement.dataset
+    if (eink) d.eink = eink
+    else delete d.eink
+    try {
+      if (eink) localStorage.setItem('readly.eink', eink)
+      else localStorage.removeItem('readly.eink')
+    } catch {
+      /* 忽略 */
+    }
+  }, [eink, ready])
+
+  // 墨水屏：触摸滚动换成一划翻一屏
+  useEffect(() => (eink ? installEinkTouch() : undefined), [!!eink])
 
   // 动画风格、玻璃通透度、莫奈强度、触感、导航文字
   useLayoutEffect(() => applyMotion(motion), [motion])
@@ -240,16 +308,21 @@ function App() {
     const st = useStore.getState()
     // 上次是在阅读途中被系统回收（或崩溃）的：不管有没有开“启动时继续阅读”，都直接回到那本书
     const cut = interruptedBook()
-    if (openPaths.length || st.reading || !st.settings.onboarded) return
+    if (st.reading || !st.settings.onboarded) return
     const readable = st.library.filter(b => !b.deletedAt && (b.hasFile || b.online))
     const back = cut ? readable.find(b => b.hash === cut) : undefined
-    if (back) {
-      console.info(`上次在阅读途中被中断，已回到《${back.title}》`)
-      return enterReader(back.hash)
-    }
-    if (!resumeLast) return
-    const last = readable.filter(b => b.lastReadAt).sort((a, b) => (b.lastReadAt ?? 0) - (a.lastReadAt ?? 0))[0]
-    if (last) enterReader(last.hash)
+    const last = resumeLast ? readable.filter(b => b.lastReadAt).sort((a, b) => (b.lastReadAt ?? 0) - (a.lastReadAt ?? 0))[0] : undefined
+    const target = back ?? last
+    if (!target) return
+    // 是不是从文件管理器“用 Readly 打开”启动的：是的话以那个文件为准
+    takePendingOpenFiles()
+      .catch(() => [] as string[])
+      .then(p => {
+        if (p.length) return setOpenPaths(x => [...x, ...p])
+        if (useStore.getState().reading) return
+        if (back) console.info(`上次在阅读途中被中断，已回到《${back.title}》`)
+        enterReader(target.hash)
+      })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready])
 
@@ -400,22 +473,27 @@ function App() {
   // “用 Readly 打开”的文件
   useEffect(() => {
     if (!ready) return
-    const takeNow = () => takePendingOpenFiles().then(p => p.length && setOpenPaths(x => [...x, ...p]))
+    let dead = false
+    let later: ReturnType<typeof setTimeout> | undefined
+    const takeNow = () => void takePendingOpenFiles().then(p => p.length && setOpenPaths(x => [...x, ...p]))
     // 安卓复制文件是异步的，稍后再取一次
     const take = () => {
       takeNow()
-      setTimeout(takeNow, 1500)
+      clearTimeout(later)
+      later = setTimeout(takeNow, 1500)
     }
     take()
     // 安卓中转页复制好文件后会直接调用这个函数
     ;(window as unknown as { __readlyOpenFiles?: () => void }).__readlyOpenFiles = take
     let un: (() => void) | undefined
     // 电脑上的第二个实例直接带着文件；iOS 只发通知，由 take_open_files 统一取走（不会处理两遍）
-    onOpenFiles(p => (p.length ? setOpenPaths(x => [...x, ...p]) : void takeNow())).then(f => (un = f))
+    onOpenFiles(p => (p.length ? setOpenPaths(x => [...x, ...p]) : takeNow())).then(f => (dead ? f?.() : (un = f)))
     // 安卓：应用在后台时从文件管理器“用 Readly 打开”，回到前台再取
     const onVis = () => document.visibilityState === 'visible' && take()
     document.addEventListener('visibilitychange', onVis)
     return () => {
+      dead = true
+      clearTimeout(later)
       un?.()
       document.removeEventListener('visibilitychange', onVis)
     }
@@ -457,26 +535,41 @@ function App() {
 
   // 触摸、滑动、滚动时暂停莫奈背景：背景不动，导航栏的毛玻璃就不用每帧重新模糊，手指下的动画更跟手
   useEffect(() => {
-    // 只给背景元素加类名，不动 <html>：改根节点类名会让整页重新计算样式
-    const root = { classList: { add: (c: string) => document.querySelector('.monet')?.classList.add(c), remove: (c: string) => document.querySelector('.monet')?.classList.remove(c) } }
+    // 只在背景元素上做记号，不动 <html>：改根节点会让整页重新计算样式。
+    // 用 data- 而不是类名：类名归 React 管，进出阅读页时会被整个换掉
+    const el = document.querySelector<HTMLElement>('.monet')
+    if (!el) return
     let t: ReturnType<typeof setTimeout> | undefined
+    let idle: ReturnType<typeof setTimeout> | undefined
+    const rest = () => {
+      // 一段时间没有任何操作：背景也歇着，不再每秒几十次地重画整屏（最费电的就是它），碰一下就继续
+      idle = setTimeout(() => (el.dataset.still = 'idle'), 20_000)
+    }
     const busy = () => {
-      if (!t) root.classList.add('busy')
+      if (!t) el.dataset.still = 'busy'
       clearTimeout(t)
+      clearTimeout(idle)
       t = setTimeout(() => {
         t = undefined
-        root.classList.remove('busy')
+        delete el.dataset.still
+        rest()
       }, 700)
     }
+    rest()
     const opts = { capture: true, passive: true }
-    for (const ev of ['pointerdown', 'pointermove', 'wheel', 'scroll', 'keydown']) window.addEventListener(ev, busy, opts)
+    const evs = ['pointerdown', 'pointermove', 'wheel', 'scroll', 'keydown']
+    for (const ev of evs) window.addEventListener(ev, busy, opts)
     // 切到后台：背景动画也停下（安卓下载时网页在后台保持运行，不该继续画）
-    const onVis = () => document.querySelector('.monet')?.classList.toggle('bg', document.hidden)
+    const onVis = () => {
+      if (document.hidden) el.dataset.bg = '1'
+      else delete el.dataset.bg
+    }
     document.addEventListener('visibilitychange', onVis)
     return () => {
       document.removeEventListener('visibilitychange', onVis)
-      for (const ev of ['pointerdown', 'pointermove', 'wheel', 'scroll', 'keydown']) window.removeEventListener(ev, busy, opts)
+      for (const ev of evs) window.removeEventListener(ev, busy, opts)
       clearTimeout(t)
+      clearTimeout(idle)
     }
   }, [])
 
@@ -484,7 +577,7 @@ function App() {
   useEffect(() => {
     const onPop = () => {
       // 回退后仍停在阅读器的记录上（例如只是关掉了目录/外观面板）：不退出书籍
-      if (history.state?.reader) return
+      if (history.state?.reader && history.state.reader === useStore.getState().reading) return
       if (useStore.getState().reading) useStore.getState().openReader(null)
     }
     window.addEventListener('popstate', onPop)
@@ -503,7 +596,7 @@ function App() {
           </>
         )}
       </div>
-      <div className={`app ${appHidden ? 'covered' : ''}`} style={appHidden ? { visibility: 'hidden' } : undefined}>
+      <div className={`app ${appHidden ? 'covered' : ''}`} data-tab={tab} ref={appRef} style={appHidden ? { visibility: 'hidden' } : undefined}>
         {ready && (
           <>
             {/* 去过的页面保持挂载、只切换显示：切回来时不再重建整页、重放入场动画、重新加载封面。
@@ -526,24 +619,26 @@ function App() {
           side={desktop}
           badges={{ sync: runningTasks, sources: sourceUpdates }}
           extra={
-            <button className="dock-fs" aria-label={tr('全屏')} title={tr('全屏（F11）')} onClick={() => toggleFullscreen().catch(() => {})}>
+            <button className="dock-fs" aria-label={tr('全屏')} title={`${tr('全屏')} ${firstKey('fullscreen')}`} onClick={() => toggleFullscreen().catch(() => {})}>
               <IconFullscreen />
             </button>
           }
         />
       </div>
+      {eink && ready && !shownBook && <EinkPager tab={tab} />}
       {shownBook && (
-        <Suspense fallback={<div className="reader reader-fallback loading">{tr('正在打开…')}</div>}>
+        <Suspense fallback={<div className="reader reader-fallback" />}>
           <Reader key={shownBook} hash={shownBook} closing={!reading} />
         </Suspense>
       )}
       <Presence show={ready && !onboarded}>{ready && !onboarded && <Onboarding />}</Presence>
-      <Presence show={openPaths.length > 0}>{openPaths.length > 0 && <OpenFileDialog paths={openPaths} onDone={() => setOpenPaths([])} />}</Presence>
+      <Presence show={openPaths.length > 0}>{openPaths.length > 0 && <OpenFileDialog key={openBatch} paths={openPaths} onDone={n => (setOpenPaths(x => x.slice(n)), setOpenBatch(b => b + 1))} />}</Presence>
       {!reading && onboarded && <UpdateBanner />}
       <Presence show={dragging}>
         <div className="drop-hint">{tr('松开即可导入书籍')}</div>
       </Presence>
       <Presence show={!!toast}>{toast && <div className="toast glass">{toast}</div>}</Presence>
+      {ready && <DownloadPrompt />}
       <ConfirmDialog />
     </>
   )

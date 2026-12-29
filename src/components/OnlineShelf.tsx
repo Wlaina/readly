@@ -7,7 +7,7 @@
  */
 import { IconSync, IconTrash, IconChevronR } from './icons'
 import { tr } from '../lib/i18n'
-import { useStore } from '../lib/store'
+import { useShelf, useStore } from '../lib/store'
 import { askConfirm } from '../lib/dialog'
 import {
   chapterCount,
@@ -100,7 +100,7 @@ function ShelfCard({ book, onOpen, onDetails }: { book: OnlineBook; onOpen: () =
   const total = chapterCount(book.volumes)
   const read = book.progress ? flatIndex(book.volumes, book.progress) + 1 : 0
   // 其他设备读过、本机还没打开过：用同步过来的阅读进度
-  const synced = useStore(s => s.library.find(r => r.hash === onlineHash(book.source, book.id))?.progress)
+  const synced = useShelf(s => s.library.find(r => r.hash === onlineHash(book.source, book.id))?.progress)
   const label = !book.progress && synced?.chapter ? `${synced.chapter} · ${Math.round(synced.fraction * 100)}%` : progressLabel(book)
 
   const check = async () => {

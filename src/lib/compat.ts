@@ -6,6 +6,39 @@
  * - crypto.subtle.digest：SHA-1（foliate-js 解混淆字体用）与 SHA-256（书籍指纹、OneDrive 登录用）的纯 JS 实现
  */
 
+/**
+ * 旧版 WebView 兼容：很多墨水屏阅读器、老平板的 WebView 停在一两年前的版本，缺这些较新的接口。
+ * 其中 groupBy（Chrome 117 才有）是解析 EPUB 必需的，没有它一本都导不进来，只会报“文件内部格式有误”。
+ */
+const lack = (o: object, k: string, fn: unknown) => {
+  if (!(k in o)) Object.defineProperty(o, k, { value: fn, writable: true, configurable: true })
+}
+lack(Map, 'groupBy', (items: Iterable<unknown>, key: (x: unknown, i: number) => unknown) => {
+  const out = new Map<unknown, unknown[]>()
+  let i = 0
+  for (const x of items) {
+    const k = key(x, i++)
+    const list = out.get(k)
+    if (list) list.push(x)
+    else out.set(k, [x])
+  }
+  return out
+})
+lack(Object, 'groupBy', (items: Iterable<unknown>, key: (x: unknown, i: number) => PropertyKey) => {
+  const out: Record<PropertyKey, unknown[]> = Object.create(null)
+  let i = 0
+  for (const x of items) {
+    const k = key(x, i++)
+    ;(out[k] ??= []).push(x)
+  }
+  return out
+})
+// 注意：不要补 URL.canParse —— foliate-js 的 paginator.js 用它有没有来识别旧 iOS 的字体崩溃问题
+lack(Array.prototype, 'findLastIndex', function (this: unknown[], fn: (x: unknown, i: number, a: unknown[]) => unknown) {
+  for (let i = this.length - 1; i >= 0; i--) if (fn(this[i], i, this)) return i
+  return -1
+})
+
 const c = globalThis.crypto as Crypto | undefined
 
 if (c && typeof c.randomUUID !== 'function') {

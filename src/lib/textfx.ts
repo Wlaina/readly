@@ -178,6 +178,11 @@ export function playTextFx(kind: TextFx, docs: Document[], layer: HTMLElement, a
     total = Math.max(total, g.delay + g.dur)
   })
 
+  // 第一个字马上出来，不先空等一段
+  const first = Math.min(...glyphs.map(g => g.delay))
+  for (const g of glyphs) g.delay -= first
+  total -= first
+
   const orb = makeOrb(accent)
   layer.replaceChildren(canvas)
   ctx.textBaseline = 'alphabetic'

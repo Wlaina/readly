@@ -69,8 +69,10 @@ function fetchBookText(bookId: string): Promise<Map<string, string[]>> {
       return map
     })()
     p.catch(() => bookText.delete(bookId))
-    bookText.set(bookId, p)
-  }
+  } else bookText.delete(bookId)
+  // 整本书的文字拆开后占几十 MB：只留最近用到的两本
+  bookText.set(bookId, p)
+  for (const old of [...bookText.keys()].slice(0, -2)) bookText.delete(old)
   return p
 }
 

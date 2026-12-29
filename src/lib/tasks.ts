@@ -2,6 +2,7 @@
  * 传输任务中心：同步、上传、下载、导入、扫描的状态与进度，供“同步 → 传输任务”页面展示。
  */
 import { create } from 'zustand'
+import { isEink } from './eink'
 
 export type TaskKind = 'sync' | 'pull' | 'push' | 'upload' | 'download' | 'import' | 'scan'
 
@@ -46,19 +47,20 @@ export function startTask(kind: TaskKind, title: string, extra: Partial<Task> = 
   return id
 }
 
-/** 更新进度；高频调用时按帧合并，避免下载大文件时频繁重渲染 */
+/** 更新进度；高频调用时合并成每秒几次：进度条没必要按帧重画（费电），后台也不会停 */
 const pending = new Map<string, Partial<Task>>()
-let raf = 0
+let timer = 0
 export function updateTask(id: string, patch: Partial<Task>) {
   pending.set(id, { ...pending.get(id), ...patch })
-  if (raf) return
+  if (timer) return
   const flush = () => {
-    raf = 0
+    timer = 0
     const p = new Map(pending)
     pending.clear()
     useTasks.setState(s => ({ tasks: s.tasks.map(t => (p.has(t.id) ? { ...t, ...p.get(t.id) } : t)) }))
   }
-  raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(flush) : (setTimeout(flush, 16) as unknown as number)
+  // 墨水屏：两秒才更新一次，否则进度条一直在闪
+  timer = setTimeout(flush, isEink() ? 2000 : 180) as unknown as number
 }
 
 export function endTask(id: string, error?: unknown) {

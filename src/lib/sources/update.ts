@@ -71,7 +71,7 @@ export const volFull = (title: string, bookTitle: string) => {
 
 /** 小数点在 norm 里会被去掉（5.5 → 55），先换成“点” */
 const keepDot = (s: string) => s.replace(/(\d)\s*[.．]\s*(\d)/g, '$1点$2')
-const NUM = '(\d+(?:点\d+)?|[零〇一二两三四五六七八九十百]+)'
+const NUM = String.raw`(\d+(?:点\d+)?|[零〇一二两三四五六七八九十百]+)`
 const RE_CN = new RegExp(`^(.*?)第${NUM}[卷册部集](.*)$`)
 const RE_PLAIN = /^()(?:vol|卷)?(\d+(?:点\d+)?|[一二三四五六七八九十]+)(?![\d点])(.*)$/
 

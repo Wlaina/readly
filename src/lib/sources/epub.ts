@@ -372,6 +372,8 @@ export function editVolumes(
     }
     return Math.max(0, newOrder.length - 1)
   })
+  // 删掉的卷里的插图不会再被用到：一起删掉，不占地方，换封面时也不会出现在“其他图片”里
+  pruneFiles(files)
   return { bytes: zip(files), remap }
 }
 
@@ -414,7 +416,7 @@ export function missingImages(bytes: Uint8Array): MissingChapter[] {
  * 把补下载的插图放回书里：fills 是 章节文件 → (第几个插图位置 → 图片)。
  * 返回新的 EPUB 和补上的张数；书里原有的内容、文件名、阅读顺序都不变（进度、书签不受影响）
  */
-export function fillImages(bytes: Uint8Array, fills: Map<string, Map<number, EpubImage>>): { bytes: Uint8Array; filled: number } {
+export function fillImages(bytes: Uint8Array, fills: Map<string, Map<number, EpubImage>>): { bytes: Uint8Array; filled: number; removed: number } {
   const files = unzipSync(bytes)
   delete files.mimetype
   let seq = Math.max(0, ...Object.keys(files).map(n => Number(n.match(/^OEBPS\/images\/img(\d+)\./)?.[1] ?? 0)))
@@ -436,10 +438,13 @@ export function fillImages(bytes: Uint8Array, fills: Map<string, Map<number, Epu
     })
     files[file] = strToU8(text)
   }
-  if (!filled) return { bytes, filled }
-  const opf = strFromU8(files['OEBPS/content.opf'])
-  files['OEBPS/content.opf'] = strToU8(opf.replace('</manifest>', `${items.join('\n')}\n</manifest>`))
-  return { bytes: zip(files), filled }
+  if (filled) {
+    const opf = strFromU8(files['OEBPS/content.opf'])
+    files['OEBPS/content.opf'] = strToU8(opf.replace('</manifest>', `${items.join('\n')}\n</manifest>`))
+  }
+  // 顺手清理没有章节用到的插图（以前“整理这本书”删卷后留下的）
+  const removed = pruneFiles(files)
+  return { bytes: filled || removed ? zip(files) : bytes, filled, removed }
 }
 
 /**
@@ -449,8 +454,16 @@ export function fillImages(bytes: Uint8Array, fills: Map<string, Map<number, Epu
  */
 export function pruneImages(bytes: Uint8Array): { bytes: Uint8Array; removed: number } {
   const files = unzipSync(bytes)
+  const removed = pruneFiles(files)
+  if (!removed) return { bytes, removed }
+  delete files.mimetype
+  return { bytes: zip(files), removed }
+}
+
+/** 同上，直接在解开的文件上删（整理、补图时顺手做，不用把整本书再解压、压缩一遍）。返回删掉的张数 */
+function pruneFiles(files: Record<string, Uint8Array>): number {
   const opfName = 'OEBPS/content.opf'
-  if (!files[opfName]) return { bytes, removed: 0 }
+  if (!files[opfName]) return 0
   const used = new Set<string>()
   for (const [name, data] of Object.entries(files)) {
     if (!/\.x?html?$/i.test(name)) continue
@@ -473,8 +486,6 @@ export function pruneImages(bytes: Uint8Array): { bytes: Uint8Array; removed: nu
     removed++
     return ''
   })
-  if (!removed) return { bytes, removed }
-  files[opfName] = strToU8(opf)
-  delete files.mimetype
-  return { bytes: zip(files), removed }
+  if (removed) files[opfName] = strToU8(opf)
+  return removed
 }

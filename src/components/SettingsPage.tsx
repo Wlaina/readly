@@ -12,12 +12,15 @@ import AboutCard from './AboutCard'
 import { harmonize as resolvePreview, systemAccent } from '../lib/accent'
 import { Card, Row, Segmented, Toggle } from './ui'
 import { AppearanceControls, BehaviorControls } from './ReadingControls'
+import { EinkSection } from './Eink'
+import { isEink } from '../lib/eink'
+import ShortcutsCard from './ShortcutsCard'
 import { IconFont, IconTrash } from './icons'
 import { tr } from '../lib/i18n'
 import type { Motion } from '../lib/motion'
-import { isAndroid, isIOS } from '../lib/device'
+import { deviceClass, isAndroid, isIOS } from '../lib/device'
 
-type SectionId = 'general' | 'look' | 'shelf' | 'fonts' | 'reading' | 'behavior' | 'folders' | 'files' | 'about'
+type SectionId = 'general' | 'look' | 'shelf' | 'fonts' | 'reading' | 'behavior' | 'keys' | 'folders' | 'files' | 'about'
 
 const SECTIONS: { id: SectionId; name: string; desc: string; show?: boolean }[] = [
   { id: 'general', name: '通用', desc: '语言、启动、触感与屏幕常亮' },
@@ -25,6 +28,7 @@ const SECTIONS: { id: SectionId; name: string; desc: string; show?: boolean }[] 
   { id: 'shelf', name: '书架', desc: '分类、排序、显示的信息' },
   { id: 'reading', name: '阅读外观', desc: '主题、字体、字号、行距、边距' },
   { id: 'behavior', name: '翻页与操作', desc: '翻页方式、点击区域、页眉页脚' },
+  { id: 'keys', name: '快捷键', desc: '键盘快捷键，可以自己改', show: deviceClass === 'desktop' },
   { id: 'fonts', name: '字体管理', desc: '导入字体、使用已安装的字体' },
   { id: 'folders', name: '书籍文件夹', desc: '自动导入文件夹里的新书', show: foldersSupported },
   { id: 'files', name: '打开文件', desc: '“打开方式”与上传策略', show: isTauri },
@@ -94,18 +98,24 @@ export default function SettingsPage() {
     if (!nav) return
     const place = (smooth: boolean) => {
       const el = nav.querySelector<HTMLElement>('button.on')
-      if (!el) return
+      // 设置页此刻没显示（在别的页面）：量不出位置，等显示出来再量
+      if (!el?.offsetWidth) return
       setPill(p => (p && p.x === el.offsetLeft && p.y === el.offsetTop && p.w === el.offsetWidth && p.h === el.offsetHeight ? p : { x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight }))
       // 手机上把选中的分类滚到标签条中间（只横向滚标签条本身，不带动页面）
       if (nav.scrollWidth > nav.clientWidth + 1)
-        nav.scrollTo({ left: el.offsetLeft - (nav.clientWidth - el.offsetWidth) / 2, behavior: smooth ? 'smooth' : ('instant' as ScrollBehavior) })
+        nav.scrollTo({ left: el.offsetLeft - (nav.clientWidth - el.offsetWidth) / 2, behavior: smooth && document.documentElement.dataset.motion !== 'off' ? 'smooth' : ('instant' as ScrollBehavior) })
     }
     place(!!pill)
     const onResize = () => place(false)
     window.addEventListener('resize', onResize)
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(onResize)
+    ro?.observe(nav)
     // 字体加载完后按钮宽度会变
     document.fonts?.ready.then(() => place(false)).catch(() => {})
-    return () => window.removeEventListener('resize', onResize)
+    return () => {
+      ro?.disconnect()
+      window.removeEventListener('resize', onResize)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [section, settings.uiFont])
 
@@ -121,8 +131,8 @@ export default function SettingsPage() {
     const ids = sections.map(s => s.id)
     const follow = (x: number, animate: boolean) => {
       const body = bodyRef.current
-      if (!body) return
-      body.style.transition = animate ? 'transform .24s cubic-bezier(.2, .8, .2, 1), opacity .24s' : 'none'
+      if (!body || isEink()) return // 墨水屏：不跟手，松手直接换页
+      body.style.transition = animate && document.documentElement.dataset.motion !== 'off' ? 'transform .24s cubic-bezier(.2, .8, .2, 1), opacity .24s' : 'none'
       body.style.transform = x ? `translate3d(${x}px, 0, 0)` : ''
       body.style.opacity = x ? String(Math.max(0.35, 1 - Math.abs(x) / 260)) : ''
     }
@@ -236,6 +246,12 @@ export default function SettingsPage() {
               </Card>
             )}
 
+            {section === 'look' && (
+              <Card>
+                <EinkSection />
+              </Card>
+            )}
+            {section === 'look' && settings.eink?.on && <p className="eink-note">{tr('墨水屏模式开着：下面的深浅色、动画、主题色、背景和玻璃质感暂时不起作用，关掉后恢复。')}</p>}
             {section === 'look' && (
               <Card>
                 <Row label={tr('深浅色')}>
@@ -443,6 +459,8 @@ export default function SettingsPage() {
                 <BehaviorControls />
               </Card>
             )}
+
+            {section === 'keys' && <ShortcutsCard />}
 
             {section === 'fonts' && (
               <Card>

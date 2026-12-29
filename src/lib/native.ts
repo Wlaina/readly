@@ -75,6 +75,7 @@ interface AndroidBridge {
   setThemeMode?(mode: string): void
   isSystemDark?(): boolean
   setKeepScreenOn?(on: boolean): void
+  getInsets?(): string
 }
 const android = (): AndroidBridge | undefined => (window as any).ReadlyAndroid
 
@@ -87,6 +88,31 @@ export function setImmersive(on: boolean) {
     console.warn(e)
   }
 }
+
+/** 系统栏占掉的四边（安卓原生层报来的，单位是 CSS 像素）写进 --sys-*，样式里和 env() 取大的 */
+export function watchInsets() {
+  const set = (json: string) => {
+    try {
+      const [t, r, b, l, ct = 0, cb = 0] = JSON.parse(json) as number[]
+      const s = document.documentElement.style
+      s.setProperty('--sys-top', `${t}px`)
+      s.setProperty('--sys-right', `${r}px`)
+      s.setProperty('--sys-bottom', `${b}px`)
+      s.setProperty('--sys-left', `${l}px`)
+      s.setProperty('--cut-top', `${ct}px`)
+      s.setProperty('--cut-bottom', `${cb}px`)
+    } catch (e) {
+      console.warn('读取安全边距失败', e)
+    }
+  }
+  const w = window as unknown as { __readlyInsets?: (json: string) => void }
+  w.__readlyInsets = set
+  const now = android()?.getInsets?.()
+  if (now) set(now)
+}
+
+/** 安卓：能单独拿到刘海的尺寸（--cut-*），阅读页沉浸模式用它，不等系统栏真的藏起来 */
+export const hasCutouts = () => !!document.documentElement.style.getPropertyValue('--cut-top')
 
 /** 让系统栏图标颜色跟随深浅色 */
 export function setSystemBarsDark(dark: boolean) {

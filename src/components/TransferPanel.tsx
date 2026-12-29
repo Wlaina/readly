@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react'
 import { clearFinished, KIND_LABEL, taskControls, useTasks, type Task } from '../lib/tasks'
 import { useStore } from '../lib/store'
+import { isEink } from '../lib/eink'
 import { Card } from './ui'
 import { IconCheck, IconDownload, IconSync, IconTransfer, IconX } from './icons'
 import { tr } from '../lib/i18n'
+import { HeldBanner } from './DownloadPrompt'
 
 const fmtBytes = (n: number) =>
   n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`
@@ -89,12 +91,13 @@ export default function TransferPanel() {
   const [now, setNow] = useState(Date.now())
   useEffect(() => {
     if (!running.length) return
-    const id = setInterval(() => !document.hidden && setNow(Date.now()), 1000)
+    const id = setInterval(() => !document.hidden && setNow(Date.now()), isEink() ? 10_000 : 1000)
     return () => clearInterval(id)
   }, [running.length])
 
   return (
     <>
+      <HeldBanner />
       <Card
         title={
           <span className="card-title-row">

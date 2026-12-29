@@ -25,8 +25,12 @@ import java.io.File
 
 class MainActivity : TauriActivity() {
   private var immersive = false
+  /** 上一次告诉前端的“是不是流量”；没变就不再打扰网页 */
+  private var lastMetered: Boolean? = null
+  private var netCallback: android.net.ConnectivityManager.NetworkCallback? = null
+
   /** 界面此刻是否在前台（决定渲染进程崩溃后是立刻重启，还是等你回来时再冷启动） */
-  private var resumedNow = false
+  @Volatile private var resumedNow = false
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
@@ -46,6 +50,22 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     webViewRef = webView
     webView.addJavascriptInterface(Bridge(), "ReadlyAndroid")
+    // 旧版 WebView 的 env(safe-area-inset-*) 只算刘海：状态栏、三键导航、平板任务栏会盖住底部导航栏。
+    // 这里把系统栏真正占掉的边报给前端；WebView 自己的处理照常进行
+    androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(webView) { v, ins ->
+      val i = ins.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+      val d = resources.displayMetrics.density
+      // 后两个是只算刘海的上下边：阅读页进沉浸模式后系统栏会藏起来，正文从一开始就按那时的样子排
+      val c = ins.getInsets(WindowInsetsCompat.Type.displayCutout())
+      val json = "[${i.top / d},${i.right / d},${i.bottom / d},${i.left / d},${c.top / d},${c.bottom / d}]"
+      if (json != insetsJson) {
+        insetsJson = json
+        webView.evaluateJavascript("window.__readlyInsets && window.__readlyInsets('$json')", null)
+      }
+      androidx.core.view.ViewCompat.onApplyWindowInsets(v, ins)
+    }
+    watchNetwork()
+    onBackPressedDispatcher.addCallback(this, backKey)
     // 页面加载前先套上对应的底色，深色模式启动不再闪白
     val bg = startBg()
     webView.setBackgroundColor(bg)
@@ -132,13 +152,53 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  /**
+   * 返回键。wry 只看 canGoBack()，而浏览器内核会跳过“用户还没碰过页面时网页自己加的历史记录”：
+   * 启动后自动回到上次的书、没点过屏幕就按返回，会直接退到桌面。这时改问网页自己有没有能退的一步。
+   */
+  private val backKey = object : androidx.activity.OnBackPressedCallback(true) {
+    private var asking = false
+
+    override fun handleOnBackPressed() {
+      val w = webViewRef
+      if (w == null || w.canGoBack()) return pass()
+      if (asking) return
+      asking = true
+      var done = false
+      fun finish(handled: Boolean) {
+        if (done) return
+        done = true
+        asking = false
+        if (!handled) pass()
+      }
+      w.evaluateJavascript("!!history.state && (history.back(), true)") { finish(it == "true") }
+      // 网页没有响应时也要能退出去
+      w.postDelayed({ finish(false) }, 1000)
+    }
+
+    /**
+     * 能后退就后退；已经在书架上就退到后台（安卓 12 起系统的标准做法），不结束进程：
+     * 结束要花一两百毫秒，这时马上再点图标，新开的界面会跟着旧进程一起没了
+     */
+    private fun pass() {
+      val w = webViewRef
+      if (w != null && w.canGoBack()) return w.goBack()
+      if (moveTaskToBack(true)) return
+      isEnabled = false
+      onBackPressedDispatcher.onBackPressed()
+      isEnabled = true
+    }
+  }
+
   private var webViewRef: WebView? = null
+  @Volatile private var insetsJson = "[0,0,0,0,0,0]"
   private var volumeKeys = false
 
   /** 书源用的隐藏浏览器（见 SourceBrowser.kt） */
-  private val sourceBrowser by lazy {
+  private val sourceBrowserLazy = lazy {
     SourceBrowser(this) { js -> webViewRef?.post { webViewRef?.evaluateJavascript(js, null) } }
   }
+  private val sourceBrowser by sourceBrowserLazy
 
   /** 音量键翻页：开启时拦下音量键（不再调节音量），交给前端翻页 */
   override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
@@ -175,10 +235,23 @@ class MainActivity : TauriActivity() {
   }
 
   private fun notifyUpdate(p: Double, err: String) {
-    webViewRef?.post { webViewRef?.evaluateJavascript("window.__readlyUpdateProgress && window.__readlyUpdateProgress($p, '$err')", null) }
+    webViewRef?.post { webViewRef?.evaluateJavascript("window.__readlyUpdateProgress && window.__readlyUpdateProgress($p, ${JSONObject.quote(err)})", null) }
   }
 
+  /** 正在下载安装包：重复点“更新”时不再开第二条，免得两边写坏同一个文件 */
+  private val updating = java.util.concurrent.atomic.AtomicBoolean(false)
+
+  /** 调起系统安装；成功后才告诉前端“完成”，缺权限 / 出错都能传回去 */
   private fun installApk(file: File) {
+    try {
+      openInstaller(file)
+    } catch (e: Exception) {
+      Log.e("Readly", "无法打开安装界面", e)
+      notifyUpdate(-1.0, e.message ?: e.javaClass.simpleName)
+    }
+  }
+
+  private fun openInstaller(file: File) {
     // 安卓 8+：第一次需要允许 Readly 安装应用；没允许时先打开对应的设置页
     if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
       startActivity(
@@ -194,6 +267,8 @@ class MainActivity : TauriActivity() {
         .setDataAndType(uri, "application/vnd.android.package-archive")
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK),
     )
+    // 安装界面真的打开了才算完成：前端一直在等这个通知
+    notifyUpdate(1.0, "")
   }
 
   /** 系统“选择文件夹”，授权后长期有效（重启手机也不用重新授权） */
@@ -235,12 +310,20 @@ class MainActivity : TauriActivity() {
       }
     }
 
+    /** 现在用的是不是流量 */
+    @JavascriptInterface
+    fun isMetered(): Boolean = meteredNow()
+
+    /** 同一个目录里改名会直接替换旧文件，不能先删旧的：中间被杀掉的话，书就没了 */
     @JavascriptInterface
     fun commitFile(path: String): Boolean = try {
       val part = privateFile("$path.readly-part")
       val target = privateFile(path)
-      if (target.exists()) target.delete()
-      part.renameTo(target)
+      if (!part.isFile) false
+      else {
+        java.io.RandomAccessFile(part, "rw").use { it.fd.sync() }
+        part.renameTo(target)
+      }
     } catch (e: Exception) {
       Log.w("Readly", "commitFile failed", e)
       false
@@ -273,7 +356,8 @@ class MainActivity : TauriActivity() {
       if (text.isEmpty()) {
         DownloadService.stop(this@MainActivity)
         // 下载在后台结束了：网页恢复正常的暂停状态，省电
-        if (!resumedNow) runOnUiThread { webViewRef?.onPause() }
+        // 在主线程里再看一眼是不是在前台：刚好切回来的话不能把正在用的网页暂停掉
+        runOnUiThread { if (!resumedNow) webViewRef?.onPause() }
         return
       }
       // 安卓 13 起通知要先授权；不授权服务照样能跑，只是看不到通知
@@ -364,6 +448,9 @@ class MainActivity : TauriActivity() {
     }
 
     @JavascriptInterface
+    fun getInsets(): String = insetsJson
+
+    @JavascriptInterface
     fun setImmersive(on: Boolean) {
       runOnUiThread { applyImmersive(on) }
     }
@@ -448,6 +535,7 @@ class MainActivity : TauriActivity() {
      */
     @JavascriptInterface
     fun downloadAndInstall(url: String) {
+      if (!updating.compareAndSet(false, true)) return
       Thread {
         try {
           val out = File(cacheDir, "update.apk")
@@ -456,7 +544,6 @@ class MainActivity : TauriActivity() {
           if (prefs.getString("apkUrl", "") == url && out.length() > 0 && out.length() == prefs.getLong("apkSize", -1) &&
             packageManager.getPackageArchiveInfo(out.absolutePath, 0) != null
           ) {
-            notifyUpdate(1.0, "")
             runOnUiThread { installApk(out) }
             return@Thread
           }
@@ -500,11 +587,12 @@ class MainActivity : TauriActivity() {
           out.delete()
           if (!part.renameTo(out)) throw Exception("无法保存安装包")
           prefs.edit().putString("apkUrl", url).putLong("apkSize", out.length()).apply()
-          notifyUpdate(1.0, "")
           runOnUiThread { installApk(out) }
         } catch (e: Exception) {
           Log.e("Readly", "下载更新失败", e)
-          notifyUpdate(-1.0, (e.message ?: e.javaClass.simpleName).replace("'", " "))
+          notifyUpdate(-1.0, e.message ?: e.javaClass.simpleName)
+        } finally {
+          updating.set(false)
         }
       }.start()
     }
@@ -635,6 +723,48 @@ class MainActivity : TauriActivity() {
         c.isAppearanceLightNavigationBars = !dark
       }
     }
+  }
+
+  /** 按流量计费的网络：手机流量，或者被系统标成“按流量计费”的 Wi-Fi（例如别的手机开的热点） */
+  private fun meteredNow(): Boolean = try {
+    (getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager).isActiveNetworkMetered
+  } catch (e: Exception) {
+    false
+  }
+
+  /** 网络切换时告诉前端（连上 Wi-Fi 后自动开始下载） */
+  private fun watchNetwork() {
+    if (netCallback != null || Build.VERSION.SDK_INT < 24) return
+    val cm = getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+    val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+      override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) {
+        // 信号强弱变化也会触发，很频繁：只有结果变了才通知
+        val m = !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        if (m == lastMetered) return
+        lastMetered = m
+        webViewRef?.post { webViewRef?.evaluateJavascript("window.__readlyNetwork && window.__readlyNetwork($m)", null) }
+      }
+    }
+    try {
+      cm.registerDefaultNetworkCallback(cb)
+      netCallback = cb
+    } catch (e: Exception) {
+      Log.w("Readly", "无法监听网络变化", e)
+    }
+  }
+
+  override fun onDestroy() {
+    netCallback?.let {
+      try {
+        (getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager).unregisterNetworkCallback(it)
+      } catch (_: Exception) {
+      }
+    }
+    netCallback = null
+    // 界面没了，下载（由网页驱动）也就停了：通知和唤醒锁一起收掉
+    DownloadService.stop(this)
+    if (sourceBrowserLazy.isInitialized()) sourceBrowser.destroy()
+    super.onDestroy()
   }
 
   private fun applyImmersive(on: Boolean) {

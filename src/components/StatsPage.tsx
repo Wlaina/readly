@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useShelf, useStore } from '../lib/store'
+import { isEink } from '../lib/eink'
 import { dayKey } from '../lib/device'
 import { formatDuration } from '../lib/hooks'
 import { Card, Segmented } from './ui'
@@ -13,6 +14,8 @@ interface Agg {
   byDay: Map<string, number>
   /** 每天每本书的时长：day -> hash -> ms */
   dayBooks: Map<string, Map<string, number>>
+  /** 每天每台设备的时长：day -> 设备名 -> ms */
+  dayDevices: Map<string, Map<string, number>>
   titles: Map<string, string>
   books: { hash: string; title: string; ms: number; removed: boolean }[]
   devices: Map<string, number>
@@ -23,18 +26,24 @@ function aggregate(library: ReturnType<typeof useStore.getState>['library']): Ag
   const devices = new Map<string, number>()
   const books: Agg['books'] = []
   const dayBooks: Agg['dayBooks'] = new Map()
+  const dayDevices: Agg['dayDevices'] = new Map()
   const titles = new Map<string, string>()
+  const add = (map: Map<string, Map<string, number>>, day: string, key: string, v: number) => {
+    let m = map.get(day)
+    if (!m) map.set(day, (m = new Map()))
+    m.set(key, (m.get(key) ?? 0) + v)
+  }
   let total = 0
   for (const b of library) {
     let ms = 0
     for (const s of Object.values(b.readStats ?? {})) {
       ms += s.ms
-      devices.set(s.device || '其他', (devices.get(s.device || '其他') ?? 0) + s.ms)
-      for (const [d, v] of Object.entries(s.days)) {
+      const dev = s.device || '其他'
+      devices.set(dev, (devices.get(dev) ?? 0) + s.ms)
+      for (const [d, v] of Object.entries(s.days ?? {})) {
         byDay.set(d, (byDay.get(d) ?? 0) + v)
-        let m = dayBooks.get(d)
-        if (!m) dayBooks.set(d, (m = new Map()))
-        m.set(b.hash, (m.get(b.hash) ?? 0) + v)
+        add(dayBooks, d, b.hash, v)
+        add(dayDevices, d, dev, v)
       }
     }
     titles.set(b.hash, b.title)
@@ -42,7 +51,7 @@ function aggregate(library: ReturnType<typeof useStore.getState>['library']): Ag
     total += ms
   }
   books.sort((a, b) => b.ms - a.ms)
-  return { total, byDay, dayBooks, titles, books, devices }
+  return { total, byDay, dayBooks, dayDevices, titles, books, devices }
 }
 
 type Period = 'week' | 'month' | 'year'
@@ -130,15 +139,38 @@ export default function StatsPage() {
   const [period, setPeriod] = useState<Period>('week')
   const [offset, setOffset] = useState(0)
   const [picked, setPicked] = useState<number | null>(null)
+  // 过了零点要重新算“今天 / 本周”；页面一直挂着，只靠数据变化不会刷新
+  const [today, setToday] = useState(dayKey)
+  const page = useRef<HTMLDivElement>(null)
+  const pulledAt = useRef(0)
+  useEffect(() => {
+    // 切到统计页时拉一次其他设备的记录（一分钟内不重复），不用等定时同步
+    const show = () => {
+      setToday(dayKey())
+      if (Date.now() - pulledAt.current < 60_000 || document.hidden || useStore.getState().reading) return
+      pulledAt.current = Date.now()
+      void useStore.getState().syncQuick('pull')
+    }
+    const io = new IntersectionObserver(es => es.some(e => e.isIntersecting) && show())
+    if (page.current) io.observe(page.current)
+    const onVisible = () => !document.hidden && setToday(dayKey())
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      io.disconnect()
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [])
   const removedBooks = agg.books.filter(b => b.removed)
 
   // 最早有记录的日期：决定能往回翻多远
   const firstDay = useMemo(() => [...agg.byDay].filter(([, v]) => v > 0).map(([k]) => k).sort()[0], [agg])
-  const { title, bars } = useMemo(() => buildBars(period, offset, agg.byDay), [period, offset, agg])
+  const { title, bars } = useMemo(() => buildBars(period, offset, agg.byDay), [period, offset, agg, today])
   const canPrev = !!firstDay && bars[0].keys[0] > firstDay
   const canNext = offset < 0
 
   // 换视图/翻页时：当前时段默认选中今天/本月，过去的时段选中最后一根有数据的柱子
+  // 只在换时段时这样做：同步来了新数据时保持你正在看的那一天（以前会突然跳回今天）
+  const span = `${period}|${bars[0].keys[0]}|${today}`
   useEffect(() => {
     const now = bars.findIndex(b => b.isNow)
     if (now >= 0) return setPicked(now)
@@ -147,7 +179,8 @@ export default function StatsPage() {
       if (b.ms > 0) last = i
     })
     setPicked(last >= 0 ? last : null)
-  }, [bars])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [span])
 
   const switchPeriod = (p: Period) => {
     setPeriod(p)
@@ -189,9 +222,22 @@ export default function StatsPage() {
       .sort((a, b) => b.ms - a.ms)
   }, [sel, agg])
   const selMax = selBooks[0]?.ms ?? 1
+  const selDevices = useMemo(() => {
+    const m = new Map<string, number>()
+    for (const k of sel?.keys ?? []) for (const [d, v] of agg.dayDevices.get(k) ?? []) m.set(d, (m.get(d) ?? 0) + v)
+    return [...m].filter(([, v]) => v >= 1000).sort((a, b) => b[1] - a[1])
+  }, [sel, agg])
+
+  /** 按住在图上左右滑，经过哪根就选哪根（月视图的柱子太细，手指很难一下点准） */
+  const scrubbing = useRef(false)
+  const pickAt = (e: React.PointerEvent<HTMLDivElement>) => {
+    const r = e.currentTarget.getBoundingClientRect()
+    const i = Math.max(0, Math.min(bars.length - 1, Math.floor(((e.clientX - r.left) / r.width) * bars.length)))
+    if (!bars[i].future) setPicked(i)
+  }
 
   return (
-    <div className="page">
+    <div className="page" ref={page}>
       <div className="page-inner" style={{ maxWidth: 760 }}>
         <header className="page-head">
           <div>
@@ -250,6 +296,18 @@ export default function StatsPage() {
             style={{ gridTemplateColumns: `repeat(${bars.length}, minmax(0, 1fr))` }}
             role="img"
             aria-label={tr('{title}的阅读时长', { title })}
+            onPointerDown={e => {
+              scrubbing.current = true
+              e.currentTarget.setPointerCapture?.(e.pointerId)
+              if (!isEink()) pickAt(e)
+            }}
+            onPointerMove={e => scrubbing.current && !isEink() && pickAt(e)}
+            onPointerUp={e => {
+              // 墨水屏：滑的时候不逐根高亮，松手停在哪根就选哪根
+              if (scrubbing.current && isEink()) pickAt(e)
+              scrubbing.current = false
+            }}
+            onPointerCancel={() => (scrubbing.current = false)}
           >
             {bars.map((d, i) => (
               <div
@@ -257,7 +315,6 @@ export default function StatsPage() {
                 className={`chart-col ${picked === i ? 'picked' : ''} ${d.future ? 'future' : ''}`}
                 onPointerEnter={e => e.pointerType === 'mouse' && setHover(i)}
                 onPointerLeave={() => setHover(null)}
-                onClick={() => !d.future && setPicked(i)}
               >
                 {hover === i && !d.future && (
                   <div className="chart-tip glass">
@@ -279,6 +336,15 @@ export default function StatsPage() {
                 <span>{sel.tip}</span>
                 <b>{formatDuration(sel.ms)}</b>
               </div>
+              {agg.devices.size > 1 && selDevices.length > 0 && (
+                <div className="hist-devices">
+                  {selDevices.map(([name, ms]) => (
+                    <span key={name}>
+                      {tr(name)} {formatDuration(ms)}
+                    </span>
+                  ))}
+                </div>
+              )}
               {selBooks.length === 0 ? (
                 <p className="hist-empty">{tr(period === 'year' ? '这个月没有阅读记录' : '这天没有阅读记录')}</p>
               ) : (

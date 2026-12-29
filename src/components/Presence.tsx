@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { motionScale } from '../lib/motion'
 
-/** 退场动画时长（与 styles.css 里 .closing 的动画一致） */
+/** 退场动画时长：样式里 .closing 最长的是 .26s，多留两帧，免得差一点没走完就被拿掉 */
 const EXIT_MS = 260
 
 /**
@@ -13,6 +14,11 @@ export default function Presence({ show, children }: { show: boolean; children: 
   if (show) last.current = children
   const [closing, setClosing] = useState(false)
   const wasShown = useRef(show)
+  // 退场途中又被打开：当作一个全新的面板，不沿用正在滑走的那个（它身上还留着“已经滑出屏幕”的位置）
+  const round = useRef(0)
+  const prev = useRef(show)
+  if (show && !prev.current) round.current++
+  prev.current = show
 
   useEffect(() => {
     if (show) {
@@ -31,16 +37,16 @@ export default function Presence({ show, children }: { show: boolean; children: 
     const t = setTimeout(() => {
       last.current = null
       setClosing(false)
-    }, EXIT_MS)
+    }, EXIT_MS * motionScale() + 34) // 动画速度调慢时跟着变长，否则面板滑到一半忽然消失
     return () => clearTimeout(t)
   }, [show])
 
-  if (show) return <div className="presence">{children}</div>
+  if (show) return <div className="presence" key={round.current}>{children}</div>
   // 刚关闭的这一次渲染（effect 还没跑）也要直接显示退场内容，否则会先消失一帧再出现
   const exiting = closing || (wasShown.current && document.documentElement.dataset.motion !== 'off')
   if (!exiting || !last.current) return null
   return (
-    <div className="presence closing" aria-hidden>
+    <div className="presence closing" key={round.current} aria-hidden>
       {last.current}
     </div>
   )

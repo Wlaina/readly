@@ -10,13 +10,12 @@ import { endTask, startTask, taskControls, updateTask } from '../tasks'
 import { useStore } from '../store'
 import { setKeepScreenOn } from '../native'
 import { tr } from '../i18n'
-import { BROWSER_SLOTS, cancelBrowser } from './browser'
+import { BROWSER_SLOTS, cancelBrowser, sleep } from './browser'
 import { appendEpub, buildEpub, editVolumes, fillImages, imageType, missingImages, pruneImages, readManifest, type EpubImage, type EpubVolume, type SourceManifest } from './epub'
 import type { BookSource, ChapterContent, SourceBook, SourceChapter, SourceVolume } from './types'
 import type { BookRecord, SourceRef } from '../types'
 import { matchVolumes, sourceOf, styleVolTitle, tidyPlan, volStyle } from './update'
 
-const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
 const aborted = () => new DOMException('cancelled', 'AbortError')
 
 /**
@@ -26,13 +25,13 @@ const aborted = () => new DOMException('cancelled', 'AbortError')
 const PACED = /readpai\.com|linovelib\.com|bilinovel\.com/
 const IMG_GAP = 700
 const nextSlot = new Map<string, number>()
-async function pace(url: string) {
+async function pace(url: string, signal?: AbortSignal) {
   if (!PACED.test(url)) return
   const host = new URL(url).host
   const now = Date.now()
   const slot = Math.max(now, nextSlot.get(host) ?? 0)
   nextSlot.set(host, slot + IMG_GAP)
-  if (slot > now) await sleep(slot - now)
+  if (slot > now) await sleep(slot - now, signal)
 }
 /** 被限速了：这个站点的所有图片都等一会儿再下 */
 function backoff(url: string, ms: number) {
@@ -47,7 +46,11 @@ export async function fetchImage(url: string, referer: string, signal?: AbortSig
   const ref = /bilinovel\./.test(url) ? 'https://www.bilinovel.com/' : referer
   for (let attempt = 0; ; attempt++) {
     if (signal?.aborted) return null
-    await pace(url)
+    try {
+      await pace(url, signal)
+    } catch {
+      return null
+    }
     try {
       const buf = await invoke<ArrayBuffer>('fetch_image', { url, referer: ref })
       const bytes = new Uint8Array(buf)
@@ -72,22 +75,21 @@ export async function fetchImage(url: string, referer: string, signal?: AbortSig
  */
 export async function asCover(img: EpubImage): Promise<EpubImage | null> {
   if (await isCoverShape(img)) return img
+  let bmp: ImageBitmap | null = null
   try {
-    const bmp = await createImageBitmap(new Blob([img.bytes as BlobPart]))
+    bmp = await createImageBitmap(new Blob([img.bytes as BlobPart]))
     const { width: w, height: h } = bmp
-    if (h < 400 || w / h < 1.3) {
-      bmp.close()
-      return null
-    }
+    if (h < 400 || w / h < 1.3) return null
     const [left, right] = frontCoverSpan(bmp)
     const cw = right - left
     const canvas = new OffscreenCanvas(cw, h)
     canvas.getContext('2d')!.drawImage(bmp, left, 0, cw, h, 0, 0, cw, h)
-    bmp.close()
     const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.92 })
     return { bytes: new Uint8Array(await blob.arrayBuffer()), type: 'image/jpeg' }
   } catch {
     return null
+  } finally {
+    bmp?.close()
   }
 }
 
@@ -202,13 +204,14 @@ export function cancelDownload(key: string) {
   const c = activeDownloads.get(key)
   if (!c) return
   c.abort()
-  // 隐藏网页里正在加载的页也停掉（搜索用的网页也会被一起停下，影响不大）
-  cancelBrowser()
+  // 隐藏网页里正在加载的页也停掉；还有别的书在下载时不停，否则会连累它们
+  if (![...activeDownloads.values()].some(x => x !== c && !x.signal.aborted)) cancelBrowser()
 }
 
 async function withRetry<T>(fn: () => Promise<T>, signal: AbortSignal, times = 3): Promise<T> {
   let last: unknown
-  for (let i = 0; i < Math.max(times, 4); i++) {
+  const max = Math.max(times, 4)
+  for (let i = 0; i < max; i++) {
     if (signal.aborted) throw aborted()
     try {
       return await fn()
@@ -216,8 +219,9 @@ async function withRetry<T>(fn: () => Promise<T>, signal: AbortSignal, times = 3
       if (signal.aborted) throw aborted()
       last = e
       // 被网站限流时多等一会儿
+      if (i === max - 1) break
       const blocked = /拒绝访问/.test(String((e as Error)?.message ?? e))
-      await sleep((blocked ? 5000 : 1500) * (i + 1))
+      await sleep((blocked ? 5000 : 1500) * (i + 1), signal)
     }
   }
   throw last
@@ -352,7 +356,7 @@ export async function downloadToShelf(
     ]
     let bigCover: EpubImage | null = null
     for (const url of candidates.slice(0, 12)) {
-      const img = images.get(url) ?? (await fetchImage(url, src.referer))
+      const img = images.get(url) ?? (await fetchImage(url, src.referer, signal))
       bigCover = img && (await asCover(img))
       if (bigCover) break
     }
@@ -434,7 +438,7 @@ export async function downloadToShelf(
       store.setBookSource(cur.hash, toSourceRef(merged))
       rec = store.library.find(b => b.hash === cur.hash)
     } else {
-      const cover = bigCover ?? (await fetchImage(book.cover, src.referer))
+      const cover = bigCover ?? (await fetchImage(book.cover, src.referer, signal))
       const manifest: SourceManifest = {
         source: src.id,
         id: book.id,
@@ -520,7 +524,7 @@ export async function tidyBook(hash: string, remote?: { vols: SourceVolume[]; ti
       ]
     }),
   }
-  const edited = editVolumes(
+  const { bytes, remap } = editVolumes(
     old,
     {
       remove: plan.remove.map(i => vols[i].file),
@@ -528,9 +532,6 @@ export async function tidyBook(hash: string, remote?: { vols: SourceVolume[]; ti
     },
     manifest,
   )
-  const { remap } = edited
-  // 删掉的卷里的插图不会再被用到：一起删掉，不占地方，换封面时也不会出现在“其他图片”里
-  const { bytes } = pruneImages(edited.bytes)
   if (remap.some((n, i) => n !== i)) store.remapBookPositions(hash, remap)
   await store.updateBookFile(hash, bytes, cur.fileName || `${cur.title}.epub`)
   await store.writeBookToFolder(hash, bytes)
@@ -616,12 +617,8 @@ export async function repairImages(hash: string) {
       }
       if (byIndex.size) fills.set(ch.file, byIndex)
     }
-    const filledBook = fillImages(bytes, fills)
-    const filled = filledBook.filled
-    // 顺手清理没有章节用到的插图（以前“整理这本书”删卷后留下的）
-    const pruned = pruneImages(filledBook.bytes)
-    const out = pruned.bytes
-    if (filled || pruned.removed) {
+    const { bytes: out, filled, removed } = fillImages(bytes, fills)
+    if (filled || removed) {
       await store.updateBookFile(hash, out, cur.fileName || `${cur.title}.epub`)
       await store.writeBookToFolder(hash, out)
     }

@@ -8,27 +8,10 @@ import { isTauri } from '../lib/storage'
 import { Card, Row, Toggle } from './ui'
 import { openUrl } from '../lib/native'
 
-const SHORTCUTS: [string, string][] = [
-  ['Esc', '返回 / 关闭菜单'],
-  ['← →', '翻页'],
-  ['Enter / M', '显示或隐藏阅读工具栏'],
-  ['T', '目录'],
-  ['B / Ctrl+D', '添加或删除书签'],
-  ['F / Ctrl+F', '书内搜索'],
-  ['N', '高亮与笔记'],
-  ['A', '阅读外观'],
-  ['O', '翻页与操作'],
-  ['D', '切换日间 / 夜间背景'],
-  ['F11', '全屏'],
-  ['Ctrl+1 ~ 5', '切换书架 / 书库 / 统计 / 同步 / 设置'],
-  ['Ctrl+F', '书架：搜索书名'],
-  ['Ctrl+O', '书架：导入书籍'],
-]
-
 export default function AboutCard() {
   const settings = useStore(s => s.settings)
   const up = useUpdate()
-  const [version, setVersion] = useState('0.13.0')
+  const [version, setVersion] = useState('0.14.0')
   const [exporting, setExporting] = useState(false)
   useEffect(() => {
     if (!isTauri) return
@@ -128,18 +111,7 @@ export default function AboutCard() {
           <span style={{ fontSize: 13, color: 'var(--text-2)' }}>foliate-js（MIT）</span>
         </Row>
       </Card>
-      {deviceClass === 'desktop' ? (
-        <Card title={tr('键盘快捷键')}>
-          <div className="shortcut-list">
-            {SHORTCUTS.map(([k, d]) => (
-              <div key={k} className="shortcut">
-                <kbd>{k}</kbd>
-                <span>{tr(d)}</span>
-              </div>
-            ))}
-          </div>
-        </Card>
-      ) : (
+      {deviceClass !== 'desktop' && (
         <Card>
           <Row label={tr('快捷操作')} hint={tr('书架：双指缩放切换每排本数；底部导航：长按后左右滑动切换页面；阅读：选中文字可高亮或写笔记')}>
             <span />

@@ -1,0 +1,127 @@
+/* ============ 墨水屏模式（html[data-eink]，见 lib/eink.ts） ============
+   最后加载，盖在所有样式之上。原则：纯黑白、线条代替阴影、选中就是反色、没有任何动画和半透明。 */
+
+:root[data-eink], :root[data-eink] .theme-light {
+  --canvas: #fff; --surface: #fff; --text: #000; --text-2: #1a1a1a; --muted: #4a4a4a;
+  --border: #b5b5b5; --border-strong: #000; --brand: #000 !important; --brand-ink: #000 !important; --brand-soft: #e4e4e4;
+  --error: #000; --sage: #000; --amber: #000;
+  --glass-bg: #fff; --card-bg: #fff; --glass-border: #000; --glass-glow: 0 0 #0000; --shadow: 0 0 #0000; --shadow-sm: 0 0 #0000;
+  --orb-1: #fff; --orb-2: #fff; --orb-3: #fff;
+  color-scheme: light;
+}
+:root[data-eink] .theme-dark {
+  --canvas: #000; --surface: #000; --text: #fff; --text-2: #e6e6e6; --muted: #b5b5b5;
+  --border: #4a4a4a; --border-strong: #fff; --brand: #fff; --brand-ink: #fff; --brand-soft: #2e2e2e;
+  --error: #fff; --glass-bg: #000; --card-bg: #000; --glass-border: #fff; --glass-glow: 0 0 #0000; --shadow: 0 0 #0000; --shadow-sm: 0 0 #0000;
+  color-scheme: dark;
+}
+html[data-eink] { background: #fff; }
+
+:root[data-eink] *, :root[data-eink] *::before, :root[data-eink] *::after {
+  animation: none !important; transition: none !important; box-shadow: none !important; text-shadow: none !important;
+  -webkit-backdrop-filter: none !important; backdrop-filter: none !important; scroll-behavior: auto !important; will-change: auto !important;
+}
+
+/* 只为好看、在墨水屏上只会留残影的东西：不画 */
+:root[data-eink] :is(.monet, .carousel-glow, .carousel-backdrop, .motion-demo, .loading-dot, .reader-dim) { display: none !important; }
+:root[data-eink] .scrim.dim { background: transparent; }
+
+/* 浮层与卡片：白底黑线 */
+:root[data-eink] .glass { background: var(--glass-bg) !important; border: 1.5px solid var(--border-strong) !important; }
+:root[data-eink] .card.glass, :root[data-eink] .stat-tile.glass { border-width: 1px !important; }
+:root[data-eink] .sheet { border: 1.5px solid var(--border-strong) !important; }
+:root[data-eink] .onboarding { background: #fff; }
+
+/* 选中 = 反色 */
+:root[data-eink] :is(.dock-pill, .settings-pill) { background: var(--brand); }
+:root[data-eink] .dock button { color: var(--text); }
+:root[data-eink] :is(.dock button.active, .settings-nav button.on) { color: var(--canvas) !important; }
+:root[data-eink] .seg { background: var(--surface); border: 1px solid var(--border-strong); }
+:root[data-eink] .seg button { color: var(--text); }
+:root[data-eink] :is(.seg button.on, .chip.on, .cat-chip.on, .btn.primary, .btn.danger-fill, .toc-item.current, .toc-here, .toc-bubble, .slider-mode, .badge, .menu-pop button.on) {
+  background: var(--brand) !important; color: var(--canvas) !important; border-color: var(--border-strong) !important;
+}
+:root[data-eink] .toc-item.current .toc-here { background: var(--canvas) !important; color: var(--brand) !important; }
+:root[data-eink] .btn:disabled { opacity: 1; color: var(--muted) !important; border-style: dashed; background: var(--surface) !important; }
+:root[data-eink] .toggle { background: var(--surface); border: 1.5px solid var(--border-strong); }
+:root[data-eink] .toggle::after { background: var(--brand); top: 1.5px; left: 2px; }
+:root[data-eink] .toggle.on { background: var(--brand); }
+:root[data-eink] .toggle.on::after { background: var(--canvas); }
+:root[data-eink] .stepper button { background: var(--surface); border: 1px solid var(--border-strong); color: var(--text); }
+:root[data-eink] :is(.progress-line, .task-bar, .bright-track) { height: 5px; border: 1px solid var(--border-strong); background: var(--surface); }
+:root[data-eink] .chart-bar { opacity: 1 !important; background: #8a8a8a; }
+:root[data-eink] .chart-col.picked .chart-bar { background: #000; }
+:root[data-eink] :is(.theme-dot i, .swatch) { border: 1px solid var(--border-strong); }
+
+/* 封面：细黑边代替阴影；灰度并提高对比 */
+:root[data-eink] .cover { border: 1px solid #000; border-radius: 3px; }
+:root[data-eink] .cover::after { display: none; }
+:root[data-eink] .cover-gen { background: #fff !important; color: #000 !important; }
+:root[data-eink="gray"] :is(.cover img, .src-cover img, .ol-card img) { filter: grayscale(1) contrast(1.15); }
+
+/* 单本模式（EinkShelf.tsx）：一次只画一本，前后各一本藏着备好；换书 = 换成另一张已经解码好的图，只刷新一次 */
+.eink-shelf .carousel { display: grid; justify-content: center; grid-template-columns: var(--cw); isolation: auto; touch-action: none; }
+.eink-shelf .carousel-item { grid-area: 1 / 1; transform: none; }
+.eink-shelf .carousel-item.waiting { visibility: hidden; pointer-events: none; }
+.eink-shelf .carousel-shade { display: none; }
+/* 上一本 | 位置条 | 下一本：按钮做大，墨水屏上点比滑可靠 */
+.eink-turn { flex: none; display: flex; align-items: center; justify-content: center; gap: 4px; height: 60px; padding-bottom: 6px; }
+.eink-turn > button { flex: none; width: 64px; height: 48px; border: 1.5px solid #000; border-radius: 10px; background: #fff; color: #000; display: flex; align-items: center; justify-content: center; }
+.eink-turn > button svg { width: 24px; height: 24px; }
+.eink-turn > button:disabled { border-style: dashed; color: #777; }
+.eink-turn .carousel-scrub { flex: 0 1 auto; margin: 0; height: 48px; }
+.eink-turn .carousel-track { width: min(200px, 34vw); height: 5px; border: 1px solid #000; background: #fff; border-radius: 0; }
+.eink-turn .carousel-track b { width: 9px; height: 21px; margin: -10px 0 0 -4px; border-radius: 2px; }
+.eink-turn .carousel-track span { left: 0; right: 0; top: 14px; text-align: center; font-size: 12px; color: #000; }
+
+/* 阅读页 */
+:root[data-eink] :is(.reader-status, .reader-top-status) { opacity: 1; }
+:root[data-eink] .bar { border-radius: 10px; }
+
+/* 手指动的时候画面一律不动：关掉原生的跟手滚动，由 lib/einktouch.ts 换成“划一下翻一屏” */
+:root[data-eink] * { touch-action: none; }
+:root[data-eink] :is(input, textarea, [contenteditable="true"]) { touch-action: auto; }
+/* 按下、悬停不改变样子：点一下只刷新一次，结果本身就是反馈（各处的 :hover / :active 都限定了 html:not([data-eink])） */
+:root[data-eink] :focus-visible { outline: 2px solid var(--border-strong); outline-offset: 2px; }
+
+/* 正在进行：不转圈、不来回跑，用静止的样子表示 */
+:root[data-eink] .task-bar.indeterminate i { position: static; width: 100%; background: repeating-linear-gradient(90deg, #000 0 6px, #fff 6px 12px); }
+:root[data-eink] .task-row.running .task-icon { outline: 1.5px dashed currentColor; outline-offset: 2px; border-radius: 8px; }
+:root[data-eink] .or-spinner { display: none; }
+
+/* 导航栏铺满底边，页面到它上面为止：没有悬浮的东西压在内容上，翻一屏就是完整的一屏 */
+/* 没画到的书平时只占个估计的高度，翻屏条会算错总屏数；这里不连续滚动，直接按真实高度排 */
+:root[data-eink] .shelf .book { content-visibility: visible; }
+:root[data-eink] { --eink-foot: calc(var(--dock-h) + var(--safe-bottom)); --eink-pager: 0px; }
+:root[data-eink].nav-side { --eink-foot: 0px; }
+:root[data-eink]:has(.eink-pager) { --eink-pager: 46px; }
+:root[data-eink] .tab-pane { height: calc(100% - var(--eink-foot) - var(--eink-pager)); }
+:root[data-eink]:not(.nav-side) .tab-pane { --dock-h: 0px; --safe-bottom: 0px; }
+:root[data-eink] .dock:not(.side) {
+  left: 0; right: 0; bottom: 0; width: 100%; max-width: none; height: var(--eink-foot); padding: 0 6px var(--safe-bottom); transform: none; justify-content: center;
+  border: 0 !important; border-top: 1.5px solid #000 !important; border-radius: 0; --dock-w: calc((100vw - 12px) / var(--dock-n, 4));
+}
+:root[data-eink] .dock:not(.side) .dock-pill { top: 5px; height: calc(var(--dock-h) - 10px); border-radius: 10px; }
+:root[data-eink] .page .select-bar { bottom: calc(var(--eink-foot) + var(--eink-pager) + 8px); }
+
+/* 上一屏 / 下一屏：点一下整屏跳过去，中间是第几屏 */
+.eink-pager { position: fixed; z-index: 19; left: 0; right: 0; bottom: var(--eink-foot); height: 46px; display: flex; align-items: center; background: #fff; border-top: 1.5px solid #000; color: #000; }
+.eink-pager button { flex: 1; height: 100%; color: #000; display: flex; align-items: center; justify-content: center; }
+.eink-pager button:disabled { color: #aaa; }
+.eink-pager span { min-width: 64px; text-align: center; font-family: var(--font-mono); font-size: 13px; }
+.eink-pager button:first-child svg { transform: rotate(90deg); }
+.eink-pager button:last-child svg { transform: rotate(-90deg); }
+.eink-pager svg { width: 24px; height: 24px; }
+:root.nav-side .eink-pager { left: 124px; }
+
+/* 滑块：− 轨道 + */
+.eink-slider { flex: 1; display: flex; align-items: center; gap: 4px; width: 100%; min-width: 0; }
+.eink-slider > button { flex: none; width: 44px; height: 40px; border: 1.5px solid var(--border-strong); border-radius: 8px; color: var(--text); display: flex; align-items: center; justify-content: center; }
+.eink-slider > button svg { width: 18px; height: 18px; }
+.eink-slider > button:disabled { border-style: dashed; color: var(--muted); }
+.eink-bar { flex: 1; min-width: 40px; height: 40px; padding: 0 6px; display: flex; align-items: center; }
+.eink-bar > div { width: 100%; height: 12px; border: 1.5px solid var(--border-strong); background: var(--surface); }
+.eink-bar i { display: block; height: 100%; background: var(--brand); }
+.eink-note { margin: 0 0 14px; font-size: 13px; color: var(--text-2); }
+/* 正在准备的书：已经在排版，只是还不画出来（见 Reader.tsx 的 lurking） */
+.reader.lurking { opacity: 0; }

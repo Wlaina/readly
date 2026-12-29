@@ -2,7 +2,7 @@
  * 阅读器里的工具：书内搜索、划词高亮/笔记的弹出菜单、笔记编辑框、笔记列表。
  * 渲染引擎（foliate-js）负责搜索与高亮的绘制，这里只负责界面。
  */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useLayoutEffect } from 'react'
 import { useStore } from '../lib/store'
 import type { Annotation, HighlightColor } from '../lib/types'
 import { tr } from '../lib/i18n'
@@ -56,6 +56,8 @@ export function SearchSheet({
   const [input, setInput] = useState(state.query)
   const run = useRef(0)
   const inputRef = useRef<HTMLInputElement>(null)
+  // 面板关掉就停止搜索：否则旧的搜索会在后台跑完整本书，还会盖掉下一次的结果
+  useEffect(() => () => void run.current++, [])
   useEffect(() => {
     // 电脑上打开就能直接输入；手机上不自动弹键盘，避免挡住结果
     if (!matchMedia('(pointer: coarse)').matches) inputRef.current?.focus()
@@ -71,6 +73,14 @@ export function SearchSheet({
       return
     }
     let groups: SearchGroup[] = []
+    // 每扫完一章都刷新界面太频繁（几百章的书会卡）：最多每 0.1 秒刷新一次
+    let painted = 0
+    const paint = (progress: number) => {
+      const now = performance.now()
+      if (now - painted < 100) return
+      painted = now
+      setState({ query, groups, done: false, progress })
+    }
     setState({ query, groups, done: false, progress: 0 })
     try {
       // 模糊匹配：不区分大小写与全角半角，字之间夹着标点空格也算，空格分开的多个词在附近出现即可
@@ -80,7 +90,7 @@ export function SearchSheet({
         if (id !== run.current) return // 又发起了新的搜索
         if (r === 'done') break
         if (typeof r.progress === 'number') {
-          setState({ query, groups, done: false, progress: r.progress })
+          paint(r.progress)
           continue
         }
         if (r.subitems) {
@@ -91,7 +101,7 @@ export function SearchSheet({
             post: s.excerpt?.post ?? '',
           }))
           groups = [...groups, { label: r.label || tr('（无标题）'), hits }]
-          setState({ query, groups, done: false, progress: (r.index + 1) / (view.book?.sections?.length || 1) })
+          paint((r.index + 1) / (view.book?.sections?.length || 1))
         }
       }
     } catch (e) {
@@ -190,14 +200,25 @@ export function SelectionMenu({
   onCopy: () => void
   onDelete?: () => void
 }) {
-  const W = 300
-  const left = Math.max(10, Math.min(innerWidth - W - 10, sel.rect.left + sel.rect.width / 2 - W / 2))
-  // 放在选区下方（安卓系统的复制菜单一般在上方，避免互相遮挡）；下方放不下时放上方
-  const below = sel.rect.bottom + 12
-  const top = below + 56 > innerHeight - 10 ? Math.max(10, sel.rect.top - 64) : below
+  // 按菜单的实际大小摆放（有“删除”按钮时更宽），并避开刘海和手势条
+  const box = useRef<HTMLDivElement>(null)
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
+  useLayoutEffect(() => {
+    const el = box.current
+    if (!el) return
+    const cs = getComputedStyle(el)
+    const safeTop = (parseFloat(cs.getPropertyValue('scroll-margin-top')) || 0) + 10
+    const safeBottom = (parseFloat(cs.getPropertyValue('scroll-margin-bottom')) || 0) + 10
+    const W = el.offsetWidth
+    const H = el.offsetHeight
+    const left = Math.max(10, Math.min(innerWidth - W - 10, sel.rect.left + sel.rect.width / 2 - W / 2))
+    // 放在选区下方（安卓系统的复制菜单一般在上方，避免互相遮挡）；下方放不下时放上方
+    const below = sel.rect.bottom + 12
+    setPos({ left, top: Math.max(safeTop, below + H > innerHeight - safeBottom ? sel.rect.top - H - 12 : below) })
+  }, [sel])
   const current = sel.existing?.color
   return (
-    <div className="sel-menu glass" style={{ left, top, width: W }} onPointerDown={e => e.stopPropagation()}>
+    <div className="sel-menu glass" ref={box} style={pos ?? { left: 0, top: 0, visibility: 'hidden' }} onPointerDown={e => e.stopPropagation()}>
       {COLOR_ORDER.map(c => (
         <button key={c} className={`sel-color ${current === c ? 'on' : ''}`} style={{ background: HIGHLIGHT_COLORS[c] }} aria-label={c} onClick={() => onColor(c)}>
           {current === c && <IconCheck />}
@@ -237,7 +258,6 @@ export function NoteDialog({ text, note, onSave, onClose }: { text: string; note
           onChange={e => setValue(e.target.value)}
           onKeyDown={e => {
             if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) onSave(value.trim())
-            if (e.key === 'Escape') onClose()
           }}
         />
         <div className="btn-row" style={{ justifyContent: 'flex-end' }}>

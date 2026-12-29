@@ -76,8 +76,17 @@ const BACKUP_JSON = 'readly-cover.json'
 const BACKUP_IMG = 'readly-cover-original'
 const OPF_NS = 'http://www.idpf.org/2007/opf'
 
-function openOpf(bytes: Uint8Array) {
-  const files = unzipSync(bytes)
+/** 地址里的 %xx 还原；写坏的地址（单独一个 %）原样用，不让一个坏链接连累整本书 */
+const unescapePath = (url: URL) => {
+  const p = url.pathname.slice(1)
+  try {
+    return decodeURIComponent(p)
+  } catch {
+    return p
+  }
+}
+
+function openOpf(bytes: Uint8Array, files = unzipSync(bytes)) {
   const container = files['META-INF/container.xml']
   if (!container) throw new Error(tr('不是有效的 EPUB（缺少 container.xml）'))
   const opfPath = strFromU8(container).match(/full-path\s*=\s*["']([^"']+)["']/)?.[1]
@@ -86,7 +95,7 @@ function openOpf(bytes: Uint8Array) {
   if (doc.getElementsByTagName('parsererror').length) throw new Error(tr('书籍信息文件格式有误，无法修改'))
   const dir = opfPath.includes('/') ? opfPath.slice(0, opfPath.lastIndexOf('/') + 1) : ''
   /** OPF 里的相对地址 → 压缩包里的路径 */
-  const resolve = (href: string) => decodeURIComponent(new URL(href, `http://x/${dir}`).pathname.slice(1))
+  const resolve = (href: string) => unescapePath(new URL(href, `http://x/${dir}`))
   const items = Array.from(doc.getElementsByTagNameNS('*', 'item'))
   return { files, opfPath, dir, doc, resolve, items }
 }
@@ -122,7 +131,7 @@ function repack(files: Record<string, Uint8Array>): Uint8Array {
  * 返回每卷的标题和它在书里开始的文件；目录只有一层（单卷书）时返回空
  */
 function tocVolumes(o: ReturnType<typeof openOpf>): { title: string; path: string }[] {
-  const at = (base: string, href: string) => decodeURIComponent(new URL(href, `http://x/${base}`).pathname.slice(1))
+  const at = (base: string, href: string) => unescapePath(new URL(href, `http://x/${base}`))
   const clean = (t: string | null | undefined) => (t ?? '').replace(/\s+/g, ' ').trim()
   const out: { title: string; path: string; nested: boolean }[] = []
   // EPUB 3：nav.xhtml
@@ -158,25 +167,38 @@ function tocVolumes(o: ReturnType<typeof openOpf>): { title: string; path: strin
   return out.filter(v => v.nested).length >= 2 ? out : []
 }
 
+export interface EpubImage {
+  path: string
+  type: string
+  isCover: boolean
+  /** 所在的卷；正文里没用到的图为 null */
+  group: string | null
+}
+
 /**
  * 书里的图片，按在正文里出现的先后排；能分出卷的书（目录有两层）记上每张图所在的卷，换封面时按卷分组。
- * 正文里没用到的图片排在最后（group 为 null）
+ * 正文里没用到的图片排在最后（group 为 null）。
+ * 只列清单，图片要用时再用 read 从压缩包里取：插图多的书全部解开有上百 MB，手机会吃不消
  */
-export function epubImages(bytes: Uint8Array): { path: string; type: string; bytes: Uint8Array; isCover: boolean; group: string | null }[] {
-  const o = openOpf(bytes)
+export function epubImages(bytes: Uint8Array): { list: EpubImage[]; custom: boolean; read: (path: string) => Uint8Array | null } {
+  const sizes = new Map<string, number>()
+  const files = unzipSync(bytes, {
+    filter: f => {
+      sizes.set(f.name, f.originalSize)
+      return /\.(x?html?|opf|ncx|xml)$/i.test(f.name) || f.name === 'META-INF/container.xml'
+    },
+  })
+  const o = openOpf(bytes, files)
   const cover = coverItem(o.doc, o.items)
-  const images = o.items
+  const images: EpubImage[] = o.items
     .filter(i => /^image\/(jpeg|png|gif|webp)/.test(i.getAttribute('media-type') ?? ''))
-    .map(i => {
-      const path = o.resolve(i.getAttribute('href') ?? '')
-      return { path, type: i.getAttribute('media-type')!, bytes: o.files[path], isCover: i === cover, group: null as string | null }
-    })
-    .filter(i => i.bytes?.length)
+    .map(i => ({ path: o.resolve(i.getAttribute('href') ?? ''), type: i.getAttribute('media-type')!, isCover: i === cover, group: null }))
+    .filter(i => sizes.has(i.path))
   const byPath = new Map(images.map(i => [i.path, i]))
   const vols = tocVolumes(o)
   const volAt = new Map(vols.map(v => [v.path, v.title]))
   const byId = new Map(o.items.map(i => [i.getAttribute('id') ?? '', i]))
-  const order: typeof images = []
+  const order = new Set<EpubImage>()
   let group = vols.length ? tr('开头') : ''
   for (const ref of Array.from(o.doc.getElementsByTagNameNS('*', 'itemref'))) {
     const item = byId.get(ref.getAttribute('idref') ?? '')
@@ -185,18 +207,18 @@ export function epubImages(bytes: Uint8Array): { path: string; type: string; byt
     if (volAt.has(page)) group = volAt.get(page)!
     const html = o.files[page] && /x?html/.test(item.getAttribute('media-type') ?? '') ? strFromU8(o.files[page]) : ''
     for (const m of html.matchAll(/<(?:img|image)\b[^>]*?\s(?:src|xlink:href|href)\s*=\s*["']([^"']+)["']/gi)) {
-      const img = byPath.get(decodeURIComponent(new URL(m[1], `http://x/${page}`).pathname.slice(1)))
-      if (!img || order.includes(img)) continue
+      const img = byPath.get(unescapePath(new URL(m[1], `http://x/${page}`)))
+      if (!img || order.has(img)) continue
       img.group = group
-      order.push(img)
+      order.add(img)
     }
   }
-  return [...order, ...images.filter(i => !order.includes(i))]
-}
-
-/** 封面是不是换过（能不能恢复） */
-export function hasCustomCover(bytes: Uint8Array): boolean {
-  return Object.keys(unzipSync(bytes, { filter: f => f.name.endsWith(BACKUP_JSON) })).length > 0
+  return {
+    list: [...order, ...images.filter(i => !order.has(i))],
+    // 封面换过没有（能不能恢复）
+    custom: [...sizes.keys()].some(n => n.endsWith(BACKUP_JSON)),
+    read: path => unzipSync(bytes, { filter: f => f.name === path })[path] ?? null,
+  }
 }
 
 /**

@@ -62,9 +62,14 @@ object OpenFiles {
     }
     if (uris.isEmpty()) return
     val dir = File(ctx.cacheDir, "open-files").apply { mkdirs() }
-    for (uri in uris) {
+    // 以前打开过的副本早就读完或导入了：超过一天的清掉，不然每次打开都永久多占一份空间
+    val old = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+    dir.listFiles()?.forEach { if (it.name != "pending.txt" && it.lastModified() < old) it.deleteRecursively() }
+    for ((i, uri) in uris.withIndex()) {
       try {
-        val out = File(dir, fileNameFor(ctx, uri))
+        // 每个文件放进自己的小文件夹：同名的书（或都没有文件名的）不会互相覆盖
+        val sub = File(dir, "${System.currentTimeMillis()}-$i").apply { mkdirs() }
+        val out = File(sub, fileNameFor(ctx, uri))
         ctx.contentResolver.openInputStream(uri)?.use { input ->
           out.outputStream().use { input.copyTo(it) }
         } ?: continue

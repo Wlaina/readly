@@ -43,8 +43,14 @@ class SourceBrowser(private val activity: Activity, private val notify: (String)
     val id: String, val url: String, val script: String, val timeoutMs: Long,
     val desktop: Boolean, val action: String, val images: Boolean, val gen: Int,
   ) {
-    val start = System.currentTimeMillis()
+    /** 真正开始加载的时刻（排队的时间不算进超时） */
+    var start = System.currentTimeMillis()
+    /** 此刻正停在人机验证上：从什么时候开始的；验证过了归零，重新计超时 */
     var challengedAt = 0L
+    /** 第一次遇到人机验证的时刻（整个验证最多等 5 分钟） */
+    var firstChallenge = 0L
+    /** 验证窗口已经弹出来过：用户自己关掉就是不想验证，不再弹第二次 */
+    var shown = false
   }
 
   private inner class Worker {
@@ -140,6 +146,7 @@ class SourceBrowser(private val activity: Activity, private val notify: (String)
     fun next() {
       val job = queue.removeFirstOrNull() ?: run { current = null; return }
       current = job
+      job.start = System.currentTimeMillis()
       val w = ensure()
       // 有的网站按浏览器标识把手机跳到手机版（页面结构不同）：需要时用同版本 Chrome 的电脑版标识
       w.settings.userAgentString = if (job.desktop) desktopUa() else null
@@ -159,16 +166,27 @@ class SourceBrowser(private val activity: Activity, private val notify: (String)
       // 免得这个网页一直被占着（前端会重试）
       fun watchdog() {
         if (current !== job) return
-        if (job.challengedAt > 0) { main.postDelayed({ watchdog() }, 5000); return }
-        finish(job, "ERR:网页加载超时")
+        val now = System.currentTimeMillis()
+        val left = if (job.challengedAt > 0) job.firstChallenge + 310_000 - now else job.start + job.timeoutMs + 8000 - now
+        if (left > 0) main.postDelayed({ watchdog() }, left.coerceIn(500, 5000)) else finish(job, "ERR:网页加载超时")
       }
       main.postDelayed({ watchdog() }, job.timeoutMs + 8000)
+    }
+
+    /** 这个网页的渲染进程没了（内存不足被回收）：扔掉它，下次用时重新建一个 */
+    fun drop() {
+      hideFrame()
+      val w = web ?: return
+      web = null
+      frame = null
+      (w.parent as? ViewGroup)?.removeView(w)
+      w.destroy()
     }
 
     fun finish(job: Job, result: String) {
       if (current !== job) return
       synchronized(results) { results[job.id] = result }
-      if (job.challengedAt > 0) {
+      if (job.shown) {
         hideFrame()
         notify("window.__readlyBrowserHidden && window.__readlyBrowserHidden()")
       }
@@ -190,15 +208,27 @@ class SourceBrowser(private val activity: Activity, private val notify: (String)
           r.startsWith("BLOCKED:") -> finish(job, "ERR:网站暂时拒绝访问（${r.removePrefix("BLOCKED:")}），稍后重试")
           r == "CHALLENGE" -> {
             if (job.challengedAt == 0L) job.challengedAt = now
+            if (job.firstChallenge == 0L) job.firstChallenge = now
             // 自动验证一般几秒内就过；超过 4 秒还在，就请用户手动完成
-            if (now - job.challengedAt > 4000 && !visible) {
+            if (job.shown && !visible) {
+              finish(job, "ERR:人机验证未完成")
+              return@evaluateJavascript
+            }
+            if (now - job.firstChallenge > 4000 && !visible) {
+              job.shown = true
               showFrame()
               notify("window.__readlyBrowserChallenge && window.__readlyBrowserChallenge()")
             }
-            if (now - job.challengedAt > 300_000) finish(job, "ERR:人机验证未完成") else main.postDelayed({ poll(job) }, 300)
+            if (now - job.firstChallenge > 300_000) finish(job, "ERR:人机验证未完成") else main.postDelayed({ poll(job) }, 300)
           }
-          job.challengedAt == 0L && now - job.start > job.timeoutMs -> finish(job, "ERR:网页加载超时（$r）")
-          else -> main.postDelayed({ poll(job) }, 200)
+          else -> {
+            // 验证过了，正在打开真正的网页：重新开始计时，打不开也要能超时
+            if (job.challengedAt > 0) {
+              job.challengedAt = 0L
+              job.start = now
+            }
+            if (now - job.start > job.timeoutMs) finish(job, "ERR:网页加载超时（$r）") else main.postDelayed({ poll(job) }, 200)
+          }
         }
       }
     }
@@ -210,6 +240,16 @@ class SourceBrowser(private val activity: Activity, private val notify: (String)
    */
   private open inner class BlockingClient : WebViewClient() {
     private val allowed = listOf("linovelib.com", "bilinovel.com", "wenku8.net", "wenku8.com", "wenku8.cc", "readpai.com", "cloudflare.com")
+
+    /** 没人处理的话，安卓会把整个 Readly 一起杀掉（正在读的书也没了） */
+    override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+      workers.find { it.web === view }?.let { w ->
+        w.drop()
+        w.current?.let { w.finish(it, "ERR:网页加载超时（网页被系统回收）") }
+      }
+      return true
+    }
+
     override fun shouldInterceptRequest(view: WebView, request: android.webkit.WebResourceRequest): android.webkit.WebResourceResponse? {
       val host = request.url.host ?: return null
       if (allowed.any { host == it || host.endsWith(".$it") }) return null
@@ -262,6 +302,16 @@ class SourceBrowser(private val activity: Activity, private val notify: (String)
       }
       w.web?.stopLoading()
       w.current?.let { w.finish(it, "ERR:已取消") }
+    }
+  }
+
+  /** 主界面关闭：把隐藏网页一起关掉 */
+  fun destroy() {
+    main.removeCallbacksAndMessages(null)
+    workers.forEach {
+      it.queue.clear()
+      it.current = null
+      it.drop()
     }
   }
 

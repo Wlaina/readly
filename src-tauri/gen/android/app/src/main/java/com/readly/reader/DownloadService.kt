@@ -23,8 +23,11 @@ class DownloadService : Service() {
     private const val ID = 41
     private const val EXTRA_TEXT = "text"
     @Volatile var running = false
+    /** 前端还要不要它开着：刚启动就被取消时，onStartCommand 还没跑，要靠它知道该立刻收工 */
+    @Volatile private var wanted = false
 
     fun update(ctx: Context, text: String) {
+      wanted = true
       val i = Intent(ctx, DownloadService::class.java).putExtra(EXTRA_TEXT, text)
       try {
         if (!running && Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
@@ -34,6 +37,8 @@ class DownloadService : Service() {
     }
 
     fun stop(ctx: Context) {
+      wanted = false
+      // 还没真正跑起来时不能直接停（系统要求先显示通知），由 onStartCommand 自己收工
       if (running) ctx.stopService(Intent(ctx, DownloadService::class.java))
     }
   }
@@ -65,18 +70,27 @@ class DownloadService : Service() {
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     val text = intent?.getStringExtra(EXTRA_TEXT) ?: ""
     val n = build(text)
+    // 每次 startForegroundService 之后都必须 startForeground，否则系统会让应用崩溃（重复调用只是更新通知）
+    if (Build.VERSION.SDK_INT >= 29) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+    else startForeground(ID, n)
+    if (!wanted) {
+      stopSelf()
+      return START_NOT_STICKY
+    }
     if (!running) {
-      if (Build.VERSION.SDK_INT >= 29) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-      else startForeground(ID, n)
       running = true
       // 熄屏后 CPU 也要醒着；最多 2 小时，防止忘了释放
       wake = (getSystemService(Context.POWER_SERVICE) as PowerManager)
         .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Readly:download")
         .apply { acquire(2 * 60 * 60 * 1000L) }
-    } else {
-      getSystemService(NotificationManager::class.java).notify(ID, n)
     }
     return START_NOT_STICKY
+  }
+
+  /** 从最近任务里划掉了 Readly */
+  override fun onTaskRemoved(rootIntent: Intent?) {
+    stopSelf()
+    super.onTaskRemoved(rootIntent)
   }
 
   override fun onDestroy() {

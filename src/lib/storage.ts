@@ -89,19 +89,46 @@ export async function removeFile(path: string) {
 }
 
 export async function readJSON<T>(path: string, fallback: T): Promise<T> {
+  const parse = (b: Uint8Array) => JSON.parse(new TextDecoder().decode(b)) as T
+  let bytes: Uint8Array | null = null
   try {
-    const bytes = await readBytes(path)
-    if (!bytes) return fallback
-    return JSON.parse(new TextDecoder().decode(bytes)) as T
+    bytes = await readBytes(path)
+    if (bytes) return parse(bytes)
   } catch (e) {
     console.error('readJSON failed', path, e)
-    return fallback
   }
+  // 正式文件读不懂或不见了：上次没换过去的临时文件里可能还有完整的一份
+  try {
+    const tmp = isTauri ? await readBytes(`${path}.tmp`) : null
+    if (tmp) return parse(tmp)
+  } catch {
+    /* 临时文件也不完整 */
+  }
+  // 坏文件留一份底，不让接下来的保存把它盖掉
+  if (bytes?.length) await writeBytes(`${path}.bad`, bytes).catch(() => {})
+  return fallback
 }
 
-export async function writeJSON(path: string, data: unknown) {
-  await writeBytes(path, new TextEncoder().encode(JSON.stringify(data)))
+/** 同一个文件的写入排队进行：两次保存同时写，后写完的可能反而是旧内容 */
+const writing = new Map<string, Promise<void>>()
+export function writeJSON(path: string, data: unknown, replacer?: (key: string, value: unknown) => unknown): Promise<void> {
+  // 内容按调用这一刻的来：排队期间又有新的保存，会排在后面
+  const text = JSON.stringify(data, replacer)
+  const job = (writing.get(path) ?? Promise.resolve())
+    .catch(() => {})
+    .then(async () => {
+      if (!isTauri) return writeBytes(path, new TextEncoder().encode(text))
+      const { invoke } = await import('@tauri-apps/api/core')
+      await invoke('write_data', { file: path, text })
+    })
+  writing.set(path, job)
+  const done = () => void (writing.get(path) === job && writing.delete(path))
+  job.then(done, done)
+  return job
 }
+
+/** 等正在写的文件都写完（关窗口前用） */
+export const writesSettled = () => Promise.allSettled([...writing.values()])
 
 export const paths = {
   library: 'library.json',

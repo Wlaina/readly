@@ -147,7 +147,7 @@
 .or-toc-empty { padding: 28px 10px; color: var(--muted); font-size: 13.5px; line-height: 1.7; text-align: center; }
 .or-mark { display: flex; align-items: flex-start; gap: 2px; padding: 2px 0; border-bottom: 1px solid var(--border); }
 .or-mark-go { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; padding: 9px 8px; border-radius: 10px; text-align: left; }
-.or-mark-go:active { background: var(--brand-soft); }
+:where(html:not([data-eink])) .or-mark-go:active { background: var(--brand-soft); }
 .or-mark-go b { font-weight: 500; font-size: 14px; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .or-mark-go span { font-size: 12.5px; line-height: 1.5; color: var(--text-2); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .or-mark-go small { font-family: var(--font-mono); font-size: 11px; color: var(--muted); }
@@ -161,8 +161,8 @@
   display: flex; align-items: center; gap: 8px; width: 100%; padding: 11px 8px; border-radius: 12px;
   text-align: left; font-weight: 500; font-size: 14.5px;
 }
-.or-toc-vhead:active, .or-toc-ch:active { background: var(--brand-soft); }
-.or-mark .or-icon:hover { color: var(--error); }
+:where(html:not([data-eink])) .or-toc-vhead:active, :where(html:not([data-eink])) .or-toc-ch:active { background: var(--brand-soft); }
+:where(html:not([data-eink])) .or-mark .or-icon:hover { color: var(--error); }
 .or-toc-vhead.reading { color: var(--brand-ink); }
 .theme-dark .or-toc-vhead.reading { color: var(--brand); }
 .or-toc-vtitle { flex: 1; min-width: 0; }
@@ -176,7 +176,7 @@
 .or-toc-ch.on { background: var(--brand-soft); color: var(--brand-ink); font-weight: 500; }
 .theme-dark .or-toc-ch.on { color: var(--brand); }
 @media (hover: hover) {
-  .or-toc-vhead:hover, .or-toc-ch:hover, .or-mark-go:hover { background: color-mix(in srgb, var(--brand) 7%, transparent); }
+  :where(html:not([data-eink])) .or-toc-vhead:hover, :where(html:not([data-eink])) .or-toc-ch:hover, :where(html:not([data-eink])) .or-mark-go:hover { background: color-mix(in srgb, var(--brand) 7%, transparent); }
 }
 
 /* ============ 在线书架 ============ */

@@ -81,6 +81,8 @@ app-icon/          图标源文件（SVG）
 - [foliate-js](https://github.com/johnfactotum/foliate-js)（MIT）：EPUB 渲染引擎，使用的是 Readest 维护的分支。
 - [LightNovelReader](https://github.com/dmzz-yyhyy/LightNovelReader)（Apache-2.0，© NightFish / yukonisen）：书库功能参考了它；轻小说文库的网页解析参照了它的实现。
 - [LightNovelReaderPlugin-linovelib](https://github.com/j955229/LightNovelReaderPlugin-linovelib)（Apache-2.0）：哔哩轻小说段落顺序的还原算法移植自它。
+- [Embla Carousel](https://github.com/davidjerleke/embla-carousel)（MIT）：书架单本模式的拖动、惯性与吸附。
+- [Swiper](https://github.com/nolimits4web/swiper)（MIT）：单本模式封面的立体排布参考了它的 coverflow 效果。
 - [Tauri](https://tauri.app/)、[React](https://react.dev/)、[zustand](https://github.com/pmndrs/zustand)。
 
 ## 许可证

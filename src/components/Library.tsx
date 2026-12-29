@@ -1,6 +1,10 @@
+import { isMetered } from '../lib/net'
+import { fmtMB } from './DownloadPrompt'
+import { actionOf, hasOverlay, isTyping } from '../lib/shortcuts'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { folderFileOf, liveCategories, useShelf, useStore, visibleBooks } from '../lib/store'
+import { isEink } from '../lib/eink'
+import { folderFileOf, liveCategories, useShelf, useStore, visibleBooks, saverActive } from '../lib/store'
 import { enterReader, formatTime, useDesktopLayout } from '../lib/hooks'
 import { askConfirm, askConfirmCheck } from '../lib/dialog'
 import { foldersSupported } from '../lib/folders'
@@ -57,6 +61,9 @@ function ColsIcon({ n }: { n: Cols }) {
   )
 }
 
+/** 流量下点开这么大的书先问一句 */
+const BIG_BOOK = 20 * 1048576
+
 /** 手机与电脑各自的档位 */
 const LEVELS_MOBILE = [1, 2, 3, 4]
 const LEVELS_DESKTOP = [1, 4, 6, 8]
@@ -89,6 +96,16 @@ export default function Library() {
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [editRec, setEditRec] = useState<BookRecord | null>(null)
   const [coverRec, setCoverRec] = useState<BookRecord | null>(null)
+  const dismissEdit = useRef<() => void>()
+  const dismissCover = useRef<() => void>()
+  const openEdit = (rec: BookRecord) => {
+    setEditRec(rec)
+    dismissEdit.current = pushOverlay(() => setEditRec(null))
+  }
+  const openCover = (rec: BookRecord) => {
+    setCoverRec(rec)
+    dismissCover.current = pushOverlay(() => setCoverRec(null))
+  }
   const inputRef = useRef<HTMLInputElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const pageRef = useRef<HTMLDivElement>(null)
@@ -163,6 +180,7 @@ export default function Library() {
     }
     let startDist = 0
     let startCols = 3
+    let ratio = 1
     const dist = (t: TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY)
     const onStart = (e: TouchEvent) => {
       if (e.touches.length !== 2) return
@@ -174,10 +192,15 @@ export default function Library() {
       if (e.touches.length !== 2 || !startDist) return
       e.preventDefault()
       // 张开手指 → 每排更少（封面更大）
-      const ratio = dist(e.touches) / startDist
-      stepCols(startCols, -Math.round(Math.log2(ratio) * 2))
+      ratio = dist(e.touches) / startDist
+      // 墨水屏：松手才换，免得每过一档就整页重画一次
+      if (!isEink()) stepCols(startCols, -Math.round(Math.log2(ratio) * 2))
     }
-    const onEnd = () => (startDist = 0)
+    const onEnd = () => {
+      if (startDist && isEink()) stepCols(startCols, -Math.round(Math.log2(ratio) * 2))
+      startDist = 0
+      ratio = 1
+    }
     el.addEventListener('wheel', onWheel, { passive: false })
     el.addEventListener('touchstart', onStart, { passive: true })
     el.addEventListener('touchmove', onMove, { passive: false })
@@ -211,14 +234,20 @@ export default function Library() {
     setSelecting(false)
     setSelected(new Set())
   }
+  /** 回退是异步的：完成之前再点一次“完成”不能再退一步 */
+  const backing = useRef(false)
   const exitSelect = () => {
-    if (history.state?.select) history.back() // popstate 里会 reset
-    else resetSelect()
+    if (backing.current) return
+    if (history.state?.select) {
+      backing.current = true
+      history.back() // popstate 里会 reset
+    } else resetSelect()
   }
   useEffect(() => {
     if (!selecting) return
     // 回退后仍停在多选这条记录上（只是关掉了叠在上面的分类面板）：不退出多选
     const onPop = () => {
+      backing.current = false
       if (!history.state?.select) resetSelect()
     }
     window.addEventListener('popstate', onPop)
@@ -309,13 +338,17 @@ export default function Library() {
       setMenu(m => (m?.sheet ? null : m))
       const fn = afterClose.current
       afterClose.current = null
+      menuBack.current = false
       fn?.()
     }
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
   }, [])
+  const menuBack = useRef(false)
   const run = (fn?: () => void) => {
+    if (menuBack.current) return
     if (history.state?.menu) {
+      menuBack.current = true
       afterClose.current = fn ?? null
       history.back()
     } else {
@@ -338,12 +371,12 @@ export default function Library() {
           {rec.hasFile ? <IconChevronR /> : <IconDownload />}
           {rec.hasFile ? (rec.progress ? tr('继续阅读') : tr('开始阅读')) : tr('下载并打开')}
         </button>
-        <button onClick={() => run(() => setEditRec(rec))}>
+        <button onClick={() => run(() => openEdit(rec))}>
           <IconEdit />
           {tr('编辑信息')}
         </button>
         {rec.format === 'epub' && rec.hasFile && (
-          <button onClick={() => run(() => setCoverRec(rec))}>
+          <button onClick={() => run(() => openCover(rec))}>
             <IconImage />
             {tr('更换封面')}
           </button>
@@ -394,7 +427,18 @@ export default function Library() {
     )
   }
 
-  const open = (rec: BookRecord) => enterReader(rec.hash)
+  const open = async (rec: BookRecord) => {
+    // 用着流量点开一本还没下载的大书：先说一声要花多少
+    if (!rec.hasFile && (rec.size ?? 0) >= BIG_BOOK && saverActive() && isMetered()) {
+      const ok = await askConfirm({
+        title: tr('用流量下载这本书？'),
+        message: tr('《{title}》还没下载到这台手机，大小 {size}。', { title: rec.title, size: fmtMB(rec.size!) }),
+        okText: tr('下载并打开'),
+      })
+      if (!ok) return
+    }
+    enterReader(rec.hash)
+  }
 
   const closeSearch = () => {
     setQuery('')
@@ -405,9 +449,9 @@ export default function Library() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!pageRef.current || pageRef.current.closest('.tab-pane.inactive') || useStore.getState().reading) return
-      const mod = e.ctrlKey || e.metaKey
-      const k = e.key.toLowerCase()
-      if (mod && k === 'f') {
+      const act = actionOf(e, 'shelf')
+      if (act && (hasOverlay() || (isTyping(e.target) && !e.ctrlKey && !e.metaKey && !e.altKey))) return
+      if (act === 'shelfSearch') {
         e.preventDefault()
         setSearching(true)
         // 单本模式下搜索框是点开才出现的：等它渲染出来再聚焦
@@ -415,7 +459,7 @@ export default function Library() {
           searchRef.current?.focus()
           searchRef.current?.select()
         }, 0)
-      } else if (mod && k === 'o') {
+      } else if (act === 'shelfImport') {
         e.preventDefault()
         inputRef.current?.click()
       } else if (e.key === 'Escape') {
@@ -481,7 +525,7 @@ export default function Library() {
           {selecting ? (
             <div>
               <h1>{tr('已选 {n} 本', { n: selected.size })}</h1>
-              <div className="sub">{tr('点击封面选择，长按也能进入多选')}</div>
+              <div className="sub">{single ? tr('点击封面选择') : tr('点击封面选择，长按也能进入多选')}</div>
             </div>
           ) : single && searching ? (
             searchField(true)
@@ -716,7 +760,7 @@ export default function Library() {
       <Presence show={selecting}>
         {selecting && (
           <div className="select-bar glass">
-            <button className="btn" disabled={chosen.length !== 1} onClick={() => setEditRec(chosen[0])}>
+            <button className="btn" disabled={chosen.length !== 1} onClick={() => openEdit(chosen[0])}>
               <IconEdit />
               {tr('编辑信息')}
             </button>
@@ -742,21 +786,6 @@ export default function Library() {
               </>
             )}
           </div>
-        )}
-      </Presence>
-
-      <Presence show={!!coverRec}>
-        {coverRec && (
-          <CoverDialog rec={useStore.getState().library.find(b => b.hash === coverRec.hash) ?? coverRec} onClose={() => setCoverRec(null)} />
-        )}
-      </Presence>
-
-      <Presence show={!!editRec}>
-        {editRec && (
-          <BookInfoDialog
-            rec={useStore.getState().library.find(b => b.hash === editRec.hash) ?? editRec}
-            onClose={() => setEditRec(null)}
-          />
         )}
       </Presence>
 
@@ -799,6 +828,20 @@ export default function Library() {
               </>
             )}
           </Presence>
+      <Presence show={!!coverRec}>
+        {coverRec && (
+          <CoverDialog rec={useStore.getState().library.find(b => b.hash === coverRec.hash) ?? coverRec} onClose={() => dismissCover.current?.()} />
+        )}
+      </Presence>
+
+      <Presence show={!!editRec}>
+        {editRec && (
+          <BookInfoDialog
+            rec={useStore.getState().library.find(b => b.hash === editRec.hash) ?? editRec}
+            onClose={() => dismissEdit.current?.()}
+          />
+        )}
+      </Presence>
           <Presence show={!!assign}>{assign && <AssignSheet hashes={assign} onClose={() => dismissAssign.current?.()} />}</Presence>
           <Presence show={managing}>{managing && <ManageSheet onClose={() => dismissManage.current?.()} />}</Presence>
         </>,

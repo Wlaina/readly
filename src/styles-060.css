@@ -17,8 +17,11 @@
 .closing > .sheet { animation-duration: .26s !important; }
 
 /* ---------- 阅读器：合上书、亮度、章节滑动 ---------- */
-.reader.closing { animation: reader-out .2s ease forwards; pointer-events: none; }
+.reader.closing { animation: reader-leave .22s linear forwards; pointer-events: none; }
+/* 先让书上的字很快退掉、只剩一张纸，再让纸淡出露出书架：两边的字不会叠在一起 */
+.reader.closing > :not(.reader-dim) { animation: reader-out .07s linear forwards !important; }
 @keyframes reader-out { to { opacity: 0; } }
+@keyframes reader-leave { 0%, 30% { opacity: 1; } 100% { opacity: 0; } }
 .reader-dim { position: absolute; inset: 0; z-index: 60; background: #000; pointer-events: none; }
 .bar-row .chapter-swipe { flex: 1; min-width: 0; display: flex; align-items: center; align-self: stretch; overflow: hidden; touch-action: none; cursor: ew-resize; }
 .chapter-swipe .chapter { display: block; text-align: center; will-change: transform; }
@@ -45,6 +48,7 @@
 /* ---------- 书架标题栏与工具 ---------- */
 .shelf-head { align-items: flex-start; flex-wrap: nowrap; }
 .shelf-head > :first-child { flex: 1; min-width: 0; }
+.shelf-head h1 { white-space: nowrap; }
 .shelf-head-side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .shelf-head .btn-row { flex-wrap: nowrap; justify-content: flex-end; }
 .shelf-mini-tools, .shelf-tools-side { display: flex; align-items: center; gap: 4px; flex: none; }
@@ -54,6 +58,11 @@
 .shelf-search-wrap .shelf-search { max-width: none; padding-left: 36px; padding-right: 40px; border-radius: 999px; }
 .shelf-search-wrap .icon-btn { position: absolute; right: 0; width: 38px; height: 38px; color: var(--muted); }
 .shelf-head > .shelf-search-wrap { max-width: none; margin-top: 4px; }
+/* 窄屏单本模式里搜索：搜索框独占一行，不和右边的按钮挤 */
+@media (max-width: 560px) {
+  .shelf-head:has(> .shelf-search-wrap) { flex-wrap: wrap; }
+  .shelf-head > .shelf-search-wrap { flex: 1 0 100%; }
+}
 .menu-pop button.on { color: var(--brand-ink); }
 :root[data-theme="dark"] .menu-pop button.on { color: var(--brand); }
 .menu-gap { width: 17px; flex: none; }
@@ -72,13 +81,13 @@
 .cat-chip svg { width: 15px; height: 15px; }
 .cat-chip.on { background: var(--brand); border-color: transparent; color: #fff; }
 .cat-chip.ghost { background: transparent; border: 1px dashed var(--border-strong); }
-.cat-chip:active { transform: scale(.97); }
+:where(html:not([data-eink])) .cat-chip:active { transform: scale(.97); }
 
 /* ---------- 分类面板 ---------- */
 .cat-sheet h3 { margin: 4px 0 10px; font-size: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cat-list { display: flex; flex-direction: column; gap: 2px; max-height: 44vh; overflow-y: auto; margin-bottom: 10px; overscroll-behavior: contain; }
 .cat-row { display: flex; align-items: center; gap: 12px; padding: 12px 8px; border-radius: 12px; font-size: 15.5px; text-align: left; }
-.cat-row:active { background: var(--brand-soft); }
+:where(html:not([data-eink])) .cat-row:active { background: var(--brand-soft); }
 .cat-check {
   flex: none; width: 22px; height: 22px; border-radius: 7px; border: 2px solid var(--border-strong);
   display: flex; align-items: center; justify-content: center; color: #fff; transition: background .15s, border-color .15s;
@@ -100,7 +109,7 @@
 /* ---------- 单本模式：整页不滚动，封面按剩余高度自适应 ----------
    页面是一列弹性布局：标题栏、分类条固定高度，剩下的都给轮播；
    封面宽度由轮播区域的宽高算出来（容器查询单位），既尽量大，又保证书名和按钮不会被挤出屏幕。 */
-.shelf-single { overflow: hidden; display: flex; flex-direction: column; padding-bottom: calc(var(--dock-h) + var(--safe-bottom) + 10px); }
+.shelf-single { overflow: hidden; overflow: clip; display: flex; flex-direction: column; padding-bottom: calc(var(--dock-h) + var(--safe-bottom) + 10px); }
 .shelf-single > .page-inner { flex: 1; min-height: 0; width: 100%; display: flex; flex-direction: column; }
 .shelf-single .shelf-head { flex: none; margin: 6px 0 8px; }
 .shelf-single .cat-bar { margin-bottom: 6px; }
@@ -108,13 +117,16 @@
 .shelf-single .carousel-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; container-type: size; }
 .shelf-single .carousel-wrap > * { --cw: var(--cw-js, max(130px, min(88cqw, calc((100cqh - 60px - var(--info-h, 118px)) / 1.5), 460px))); }
 .shelf-single .carousel { flex: none; padding-top: 6px; padding-bottom: 6px; }
+/* 电脑、平板：内容区有最大宽度，两侧的书要一直铺到窗口边（左边从导航栏底下穿过去），不能在半路被齐刷刷切断。
+   左右各多出同样的宽度，正中的位置不变 */
+:root.nav-side .shelf-single .carousel:not(.solo) { width: calc(100vw + 140px); margin-left: calc(50% - 50vw - 70px); }
+@media (min-width: 760px) { :root:not(.nav-side) .shelf-single .carousel:not(.solo) { width: 100vw; margin-left: calc(50% - 50vw); } }
 :root.nav-side .shelf-single { padding-bottom: 28px; }
-/* 一次只滑一本：甩得再快也停在相邻的那本，不会一下子飞出去好几本 */
-.carousel-item { scroll-snap-stop: always; }
+.cover .cover-stand { position: absolute; inset: 0; }
+.cover .cover-stand + img { position: relative; }
 .carousel-item.far { visibility: hidden; content-visibility: hidden; }
 .carousel-info { flex: none; padding-top: 6px; width: 100%; }
-.carousel-info-in { height: var(--info-h, 118px); display: flex; flex-direction: column; justify-content: center; animation: info-in .32s cubic-bezier(.2, .8, .2, 1) both; }
-@keyframes info-in { from { opacity: 0; transform: translate3d(0, 6px, 0); } }
+.carousel-info-in { height: var(--info-h, 118px); display: flex; flex-direction: column; justify-content: center; will-change: opacity; }
 .carousel-info h2 { font-size: 20px; line-height: 1.35; margin: 0 0 2px; }
 /* 只有书名：最多两行，正好放进 60px */
 .carousel-wrap.info-title .carousel-info h2 { margin: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
@@ -122,42 +134,30 @@
 .carousel-progress { margin: 5px auto 1px; width: 100%; }
 .carousel-chapter { line-height: 1.5; }
 .carousel-open { margin-top: 8px; align-self: center; }
-.carousel-dots { flex: none; margin-top: 10px; }
-.carousel-track { flex: none; margin-top: 12px; }
-.carousel-track span { right: auto; left: calc(100% + 10px); top: -8px; white-space: nowrap; }
+/* 位置条：看着细，按得到的范围有 32px 高 */
+.carousel-scrub { flex: none; position: relative; align-self: center; margin: 2px auto 0; padding: 0 14px; height: 32px; display: flex; align-items: center; touch-action: none; cursor: pointer; outline: none; }
+.carousel-scrub .carousel-dots, .carousel-scrub .carousel-track { margin: 0; }
+.carousel-dots { flex-wrap: nowrap; }
+.carousel-dots i { width: 6px; height: 6px; border-radius: 999px; background: var(--border-strong); transition: width .3s cubic-bezier(.22, .61, .36, 1), background .3s; }
+.carousel-dots i.on { width: 20px; background: var(--brand); }
+.carousel-track { width: min(260px, 58vw); height: 4px; transition: height .15s; }
+.carousel-track i { transition: none; }
+.carousel-track b { position: absolute; top: 50%; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; background: var(--brand); box-shadow: 0 1px 4px rgba(0, 0, 0, .25); transition: transform .15s; }
+.carousel-track span { right: auto; left: calc(100% + 14px); top: -8px; white-space: nowrap; }
+.carousel-scrub.dragging .carousel-track { height: 6px; }
+.carousel-scrub.dragging .carousel-track b { transform: scale(1.35); }
+.carousel-bubble {
+  position: absolute; z-index: 12; left: 50%; bottom: calc(100% + 6px); transform: translateX(-50%);
+  display: flex; align-items: baseline; gap: 10px; max-width: min(340px, 86vw); padding: 8px 16px; border-radius: 999px; pointer-events: none;
+}
+.carousel-bubble b { min-width: 0; font-weight: 500; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.carousel-bubble span { flex: none; font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
 /* 屏幕很矮（横屏手机）：放不下就允许滚动 */
 @media (max-height: 560px) {
   .shelf-single { overflow-y: auto; }
   .shelf-single > .page-inner { flex: none; }
   .shelf-single .carousel-wrap { flex: none; container-type: normal; }
   .shelf-single .carousel-wrap > * { --cw: 170px; }
-}
-
-/* 封面流：旋转、缩放、淡出绑定在滚动位置上，由合成线程驱动，和手指完全同步。
-   时间轴的“可视范围”收窄成以屏幕中线为中心、宽 3 本书的窗口：
-   0% = 在右侧两本之外，25% = 右邻，50% = 正中，75% = 左邻，100% = 左侧两本之外。
-   z-index 单独放一段动画：它不能合成，分开后不会把 transform 也拖回主线程。 */
-@supports (animation-timeline: view()) {
-  .carousel.sda .carousel-item {
-    animation: cover-flow linear both;
-    animation-timeline: view(inline calc(50% - var(--cw) * 1.5));
-  }
-}
-@keyframes cover-flow {
-  /* 两侧的书：往后退、缩小、变淡，只带一点点转角——像叠在中间那本后面，而不是歪倒在旁边。
-     37.5% / 62.5% 两个关键帧让中间那本在离开正中的前半程几乎不变形，手感更稳。 */
-  0%    { transform: perspective(1200px) translate3d(-30%, 0, -160px) rotateY(-20deg) scale(.74); opacity: 0; }
-  25%   { transform: perspective(1200px) translate3d(-17%, 0, -90px) rotateY(-16deg) scale(.82); opacity: .62; }
-  37.5% { transform: perspective(1200px) translate3d(-6%, 0, -30px) rotateY(-7deg) scale(.93); opacity: 1; }
-  50%   { transform: perspective(1200px) translate3d(0, 0, 0) rotateY(0deg) scale(1); opacity: 1; }
-  62.5% { transform: perspective(1200px) translate3d(6%, 0, -30px) rotateY(7deg) scale(.93); opacity: 1; }
-  75%   { transform: perspective(1200px) translate3d(17%, 0, -90px) rotateY(16deg) scale(.82); opacity: .62; }
-  100%  { transform: perspective(1200px) translate3d(30%, 0, -160px) rotateY(20deg) scale(.74); opacity: 0; }
-}
-@keyframes cover-flow-z {
-  0%, 100% { z-index: 1; }
-  25%, 75% { z-index: 5; }
-  50% { z-index: 10; }
 }
 
 /* ---------- 设置页：标题和选项卡固定在上面，只有内容区滚动 ---------- */
@@ -181,14 +181,20 @@
 .settings-body { animation: none; padding-bottom: 24px; margin-bottom: -24px; }
 .settings-body.from-right { animation: set-in-r .3s cubic-bezier(.2, .8, .2, 1) both; }
 .settings-body.from-left { animation: set-in-l .3s cubic-bezier(.2, .8, .2, 1) both; }
+/* 第一帧就看得见（同 .page-anim）：松手后不会空一下 */
+:root[data-motion] .settings-body:is(.from-right, .from-left) { animation-delay: -45ms !important; }
 @keyframes set-in-r { from { opacity: 0; transform: translate3d(30px, 0, 0); } }
 @keyframes set-in-l { from { opacity: 0; transform: translate3d(-30px, 0, 0); } }
 @media (min-width: 860px) {
   .settings-layout { display: grid; grid-template-columns: 200px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); column-gap: 24px; align-items: start; }
-  .settings-nav { margin: 0; }
-  .settings-nav button { padding: 10px 14px; }
+  /* 窗口很矮（手机横着、小窗）时导航自己能滚，不会切掉下面几项 */
+  .settings-nav { margin: 0; max-height: 100%; overflow: hidden auto; scrollbar-width: none; }
+  .settings-nav button { flex: none; padding: 10px 14px; }
   .settings-pill { border-radius: 12px; }
-  .settings-scroll { height: 100%; margin: 0; padding: 0 8px 36px 0; }
+  /* 左右各放宽一点：滚动区会把卡片的阴影切成一条直边 */
+  .settings-scroll { height: 100%; margin: 0 -28px 0 -20px; padding: 0 36px 36px 20px; }
+  /* 导航栏在底部的设备（平板、横着的手机）：内容底部让出它的高度 */
+  :root:not(.nav-side) .settings-scroll { padding-bottom: calc(var(--dock-h) + var(--safe-bottom) + 28px); }
 }
 
 /* ---------- 取色器 ---------- */
@@ -240,7 +246,8 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 50%; }
 /* ============ 0.7.0 ============ */
 
 /* 远处的书不参与动画、不占合成层（上百本书时省下大量显存） */
-.carousel.sda .carousel-item.far, .carousel-item.far { animation: none; will-change: auto; }
+.carousel-item.far { will-change: auto; }
+.carousel-item.far .carousel-shade { display: none; }
 
 /* 书架副标题（“101 本 · 1 分钟前同步”）始终一行，放不下就省略 */
 .shelf-head .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -281,8 +288,8 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 50%; }
 /* 页面第一次挂载：画出来之前先藏着，随后再播入场动画（冷启动不再“啪”地一下出现） */
 .tab-pane.pre-anim { opacity: 0; }
 /* 冷启动：背景与底栏等书架准备好再一起淡入（data-boot 由 index.html 设置、App.tsx 撤掉） */
-:root[data-boot="wait"] :is(.monet, .dock) { opacity: 0; }
-:root[data-boot="in"] :is(.monet, .dock) { animation: fade-in .5s ease both; }
+:root[data-boot="wait"] :is(.monet, .dock, .carousel-backdrop) { opacity: 0; }
+:root[data-boot="in"] :is(.monet, .dock, .carousel-backdrop) { animation: fade-in .5s ease both; }
 
 /* ---------- 面板：拖走、拉出 ---------- */
 /* 已经被手指送出去的面板：退场动画别再从头播一次 */
@@ -299,7 +306,8 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 50%; }
 .toc-here { padding: 1px 7px; font-variant-numeric: tabular-nums; }
 
 /* ---------- 打开书的文字特效（复制字图层） ---------- */
-.textfx { position: absolute; inset: 0; z-index: 3; pointer-events: none; overflow: hidden; contain: strict; }
+/* 层级在时间、章节名等角落信息的下面：结束时要垫一层纸色，不能把它们一起盖住 */
+.textfx { position: absolute; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; contain: strict; }
 /* 特效结束时书页直接出现在画布下面（不和画布交叉淡化，免得文字先暗一下） */
 .reader-host.fx-instant, :root .reader-host.fx-instant { transition: none !important; }
 
@@ -308,35 +316,42 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 50%; }
 .shelf-head .sub2 { margin-top: 0; font-size: 12px; opacity: .85; }
 
 /* ---------- 单本模式：封面模糊渐变背景 ---------- */
-/* 挂在书架页面上（轮播容器有布局隔离，放在里面会被困住、盖住标题栏），在所有内容的后面 */
-.carousel-backdrop { position: fixed; inset: 0; z-index: -1; pointer-events: none; overflow: hidden; }
+/* 挂在 .app 最底层，不在书架页面里：页面入场时会有位移、淡入，放在里面会被一起带着动，还会先露出后面的底色。
+   切到别的页面时它自己淡出，切回来再淡入 */
+.carousel-backdrop { position: fixed; inset: 0; z-index: -1; pointer-events: none; overflow: hidden; transition: opacity .32s ease; }
+.app:not([data-tab="shelf"]) > .carousel-backdrop { opacity: 0; }
 .carousel-backdrop i {
   position: absolute; inset: -12%; background-size: cover; background-position: center;
   /* 背景图是一张 96×144 的已模糊小图（covers.ts 里算好），放大铺满；页面上不跑实时滤镜 */
-  transform: scale(1.08); transition: opacity .7s ease;
+  /* 新的一张盖在旧的上面淡入，旧的不动：不会有两张都半透明、整屏亮度忽然一沉的那一下 */
+  transform: scale(1.08); animation: fade-in .7s ease both;
 }
 .carousel-backdrop::after {
   content: ""; position: absolute; inset: 0;
   background: linear-gradient(180deg,
-    color-mix(in srgb, var(--canvas) 18%, transparent) 0%,
+    /* 顶上有标题和按钮：封面很亮（深色模式）或很暗（浅色模式）时也要看得清字 */
+    color-mix(in srgb, var(--canvas) 68%, transparent) 0%,
+    color-mix(in srgb, var(--canvas) 52%, transparent) 20%,
     color-mix(in srgb, var(--canvas) 38%, transparent) 45%,
     color-mix(in srgb, var(--canvas) 82%, transparent) 78%,
     var(--canvas) 100%);
 }
-:root[data-theme="dark"] .carousel-backdrop i { opacity: .8; }
+[data-backdrop] { --muted: color-mix(in srgb, var(--text) 80%, transparent); --text-2: color-mix(in srgb, var(--text) 90%, transparent); }
 
 /* ---------- 魔法微光：内容带着一点光从朦胧中显现 ---------- */
-:root[data-motion="magic"] .page-anim { animation: magic-in .6s cubic-bezier(.22, .61, .36, 1); }
+:root[data-motion="magic"] .page-anim { animation: page-magic .34s var(--ease-page); }
+:root[data-motion="magic"] .page-anim .page-head { animation: magic-rise .7s cubic-bezier(.22, .61, .36, 1); }
+@keyframes page-magic { from { opacity: 0; transform: scale(.992); } }
 :root[data-motion="magic"] .rise { animation: magic-rise .7s cubic-bezier(.22, .61, .36, 1) both; }
 :root[data-motion="magic"] .dialog { animation: magic-dialog .42s cubic-bezier(.22, .61, .36, 1); }
 :root[data-motion="magic"] .toast { animation: magic-toast .45s cubic-bezier(.22, .61, .36, 1); }
 :root[data-motion="magic"] .settings-body.from-right { animation: magic-in-r .42s cubic-bezier(.22, .61, .36, 1) both; }
 :root[data-motion="magic"] .settings-body.from-left { animation: magic-in-l .42s cubic-bezier(.22, .61, .36, 1) both; }
 :root[data-motion="magic"] .dock-pill { box-shadow: 0 0 18px color-mix(in srgb, var(--brand) 38%, transparent); }
-:root[data-motion="magic"] .btn.primary:active { box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand) 22%, transparent), 0 0 24px color-mix(in srgb, var(--brand) 45%, transparent); }
+:root:not([data-eink])[data-motion="magic"] .btn.primary:active { box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand) 22%, transparent), 0 0 24px color-mix(in srgb, var(--brand) 45%, transparent); }
 @keyframes magic-in { from { opacity: 0; filter: blur(8px) brightness(1.25) saturate(1.3); transform: scale(.988); } 60% { filter: blur(0) brightness(1.08); } }
-@keyframes magic-in-r { from { opacity: 0; filter: blur(6px) brightness(1.3); transform: translate3d(24px, 0, 0); } }
-@keyframes magic-in-l { from { opacity: 0; filter: blur(6px) brightness(1.3); transform: translate3d(-24px, 0, 0); } }
+@keyframes magic-in-r { from { opacity: 0; transform: translate3d(24px, 0, 0); } }
+@keyframes magic-in-l { from { opacity: 0; transform: translate3d(-24px, 0, 0); } }
 @keyframes magic-rise { from { opacity: 0; filter: blur(6px) brightness(1.5); transform: translate3d(0, 8px, 0) scale(.97); } 55% { opacity: 1; filter: blur(0) brightness(1.15); } }
 @keyframes magic-dialog { from { opacity: 0; filter: blur(6px) brightness(1.3); transform: translate(-50%, -48%) scale(.96); } }
 @keyframes magic-toast { from { opacity: 0; filter: blur(4px) brightness(1.4); transform: translate(-50%, 8px) scale(.96); } }
@@ -377,3 +392,34 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 50%; }
 /* 文字特效播放期间：书页几乎全透明但不是 0——这样浏览器会提前把它画好，
    特效结束、书页显示出来的那一帧不用临时绘制整页（否则结尾会顿一下） */
 .reader-host.fx-instant:not(.shown) { opacity: .002; }
+
+/* ---------- 快捷键设置 ---------- */
+.key-row .row-control { flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.key-cap { display: inline-flex; align-items: center; height: 30px; padding: 0 4px 0 10px; border-radius: 9px; background: var(--surface); border: 1px solid var(--border-strong); }
+.key-cap kbd { font: 500 12.5px var(--font-mono); color: var(--text); background: none; border: 0; padding: 0; white-space: nowrap; }
+.key-cap button { width: 22px; height: 22px; margin-left: 2px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); }
+:where(html:not([data-eink])) .key-cap button:hover { color: var(--error); }
+.key-cap svg { width: 12px; height: 12px; }
+.key-rec { min-width: 30px; height: 30px; padding: 0 7px; border-radius: 9px; border: 1px dashed var(--border-strong); color: var(--muted); display: inline-flex; align-items: center; justify-content: center; font-size: 12.5px; }
+.key-rec svg { width: 14px; height: 14px; }
+:where(html:not([data-eink])) .key-rec:hover, .key-rec.on { color: var(--brand); border-color: var(--brand); }
+.key-rec.on { padding: 0 12px; }
+.key-none { font-size: 12.5px; color: var(--muted); }
+
+/* 划词菜单：宽度按内容；scroll-margin 只是借来读取安全区的大小（见 ReaderTools） */
+.sel-menu { width: max-content; max-width: calc(100vw - 20px); scroll-margin-top: var(--inset-top); scroll-margin-bottom: var(--inset-bottom); }
+
+/* ---------- 第一次同步：先问要不要下载 ---------- */
+.dialog.dl-prompt { width: min(440px, calc(100vw - 32px)); max-height: calc(100dvh - 40px); overflow-y: auto; }
+.dl-choices { display: flex; flex-direction: column; gap: 8px; margin: 0 0 14px; }
+.dl-choice { display: flex; align-items: center; gap: 14px; padding: 13px 16px; border-radius: 16px; border: 1px solid var(--border-strong); background: var(--surface); text-align: left; color: var(--text); }
+.dl-choice svg { flex: none; width: 22px; height: 22px; color: var(--muted); }
+.dl-choice b { display: block; font-weight: 600; font-size: 15px; }
+.dl-choice small { display: block; margin-top: 2px; font-size: 12.5px; line-height: 1.45; color: var(--text-2); }
+.dl-choice.on { border-color: var(--brand); background: var(--brand-soft); }
+.dl-choice.on svg { color: var(--brand); }
+.dl-note { font-size: 12px; color: var(--muted); align-self: center; }
+.held-banner { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 12px; margin: 0 0 16px; padding: 12px 14px 12px 16px; border-radius: 18px; border: 1px solid var(--brand); background: var(--brand-soft); font-size: 14px; }
+.held-banner > svg { flex: none; width: 20px; height: 20px; color: var(--brand); }
+.held-banner > span { flex: 1 1 180px; min-width: 0; }
+.held-banner .btn { height: 34px; padding: 0 14px; font-size: 13px; }

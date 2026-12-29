@@ -5,8 +5,10 @@ import { createRoot } from 'react-dom/client'
 import App from './App'
 import './styles.css'
 import './styles-060.css'
+import './styles-eink.css'
 import { installAppShell } from './lib/appshell'
 import { installDiagnostics } from './lib/diag'
+import { watchInsets } from './lib/native'
 
 // 页面被重新加载（而不是全新启动）时，浏览器会留着上一次的历史状态（“正在阅读某本书”“某个面板开着”）。
 // 这些界面此刻都不存在了：清掉，否则返回键会以为阅读器还开着，按了没反应
@@ -18,6 +20,7 @@ try {
 
 installDiagnostics()
 installAppShell()
+watchInsets()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

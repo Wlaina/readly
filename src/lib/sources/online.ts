@@ -14,6 +14,7 @@ import { create } from 'zustand'
 import { paths, readJSON, writeJSON } from '../storage'
 import { useStore } from '../store'
 import type { BookRecord } from '../types'
+import { isAndroid, isIOS } from '../device'
 import { tr } from '../i18n'
 import { activeDownloads, fetchImage } from './download'
 import { wenku8 } from './wenku8'
@@ -233,8 +234,7 @@ function persist(now = false) {
     const books = Object.values(useOnline.getState().books)
     const data: OnlineFile = { version: 1, books }
     // 去掉 prev.ref（对象引用，存进去会层层重复）
-    const json = JSON.parse(JSON.stringify(data, (k, v) => (k === 'ref' ? undefined : v)))
-    saving = saving.then(() => writeJSON(paths.online, json)).catch(e => console.error('在线书架保存失败', e))
+    saving = writeJSON(paths.online, data, (k, v) => (k === 'ref' ? undefined : v)).catch(e => console.error('在线书架保存失败', e))
     return saving
   }
   if (now) return run()
@@ -714,7 +714,8 @@ export async function checkAllOnlineUpdates(): Promise<{
 
 /** 图片站有防盗链：交给 Rust 带上来源页下载，再变成 blob 地址。地址 → blob 地址 */
 const imageCache = new Map<string, Promise<string>>()
-const IMAGE_MAX = 240
+/** 原图一张 1~3 MB：手机上少留一些 */
+const IMAGE_MAX = isAndroid || isIOS ? 60 : 120
 
 export function loadOnlineImage(url: string, referer: string): Promise<string> {
   if (!url) return Promise.resolve('')
@@ -732,8 +733,8 @@ export function loadOnlineImage(url: string, referer: string): Promise<string> {
     const oldest = imageCache.keys().next().value as string
     const o = imageCache.get(oldest)!
     imageCache.delete(oldest)
-    // 稍后再释放：可能还有图片正显示着它
-    o.then(s => s && setTimeout(() => URL.revokeObjectURL(s), 60_000))
+    // 稍后再释放：可能还有图片正显示着它；一章有上百张插图时，要等全部取回来（每张约 0.7 秒）才会显示
+    o.then(s => s && setTimeout(() => URL.revokeObjectURL(s), 240_000))
   }
   return p
 }
@@ -846,7 +847,9 @@ function scheduleReconcile() {
 }
 if (typeof window !== 'undefined') {
   useStore.subscribe((s, prev) => {
-    if (s.library !== prev.library || s.ready !== prev.ready) scheduleReconcile()
+    // 看书时每次翻页保存进度都会换一份 library：不跟着对账，合上书再对一次
+    if (s.reading) return
+    if (s.library !== prev.library || s.ready !== prev.ready || prev.reading) scheduleReconcile()
   })
   scheduleReconcile()
 }

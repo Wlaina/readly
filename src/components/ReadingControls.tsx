@@ -17,6 +17,7 @@ import { isAndroid, isIOS } from '../lib/device'
 import { hasNativeBrightness } from '../lib/native'
 import { Row, Segmented, Stepper, Toggle } from './ui'
 import { tr } from '../lib/i18n'
+import { EinkOptions, EinkSlider, useEink } from './Eink'
 
 const ZONE_LABEL: Record<StatusZone, string> = { tl: '左上', tc: '上中', tr: '右上', bl: '左下', bc: '下中', br: '右下' }
 const zoneLabel = (z: StatusZone) => tr(ZONE_LABEL[z])
@@ -106,6 +107,7 @@ function ColorInput({ value, onChange, label }: { value: string; onChange: (v: s
 function BrightnessRow({ value, set }: { value: number; set: (v: number) => void }) {
   const native = hasNativeBrightness()
   const custom = value >= 0
+  const eink = useStore(s => !!s.settings.eink?.on)
   return (
     <div className="row">
       <div className="row-label">
@@ -113,7 +115,8 @@ function BrightnessRow({ value, set }: { value: number; set: (v: number) => void
         <span className="hint">
           {native ? tr('只在阅读时生效；也可以在阅读页长按日间/夜间按钮后左右滑动调节') : tr('只在阅读时生效；电脑上只能在系统亮度的基础上调暗')}
         </span>
-        {custom && (
+        {custom && eink && <EinkSlider label={tr('屏幕亮度')} min={0.02} value={value} nudge={0.05} onChange={v => set(Number(v.toFixed(2)))} />}
+        {custom && !eink && (
           <input
             className="no-sheet-drag"
             style={{ marginTop: 6 }}
@@ -163,6 +166,7 @@ export function AppearanceControls({ compact = false }: { compact?: boolean }) {
   if (r.font.startsWith('local:')) fonts.push({ id: r.font, name: r.font.slice(6), family: null, kind: 'system' })
   // 选中的背景：深色的记为“夜间背景”，浅色的记为“日间背景”，阅读页的月亮按钮就在这两者之间切换
   const pickTheme = (v: ReaderThemeId) => set(readerTheme(r, v).dark ? { theme: v, darkTheme: v } : { theme: v, dayTheme: v })
+  const [eink] = useEink()
   const customTheme = readerTheme(r, 'custom')
   /** 改自定义颜色：深浅变了的话，把“日间/夜间背景”的归属也跟着改，月亮按钮才切得对 */
   const setCustom = (patch: Partial<ReadingStyle>) => {
@@ -181,10 +185,13 @@ export function AppearanceControls({ compact = false }: { compact?: boolean }) {
 
   return (
     <>
+      {eink.on && <EinkOptions />}
+      {!eink.on && (
       <Row label={tr('阅读背景')} hint={compact ? undefined : tr('只影响阅读页；书架、设置等界面的深浅色在“界面”里设置')}>
         <ThemePicker value={r.theme} onChange={pickTheme} style={r} />
       </Row>
-      {r.theme === 'custom' && (
+      )}
+      {!eink.on && r.theme === 'custom' && (
         <Row label={tr('自定义颜色')} hint={compact ? undefined : tr('自己挑背景色和文字色；深色背景会自动算作夜间背景')}>
           <div className="color-inputs">
             <ColorInput label={tr('背景')} value={customTheme.bg} onChange={v => setCustom({ customBg: v })} />
@@ -192,7 +199,7 @@ export function AppearanceControls({ compact = false }: { compact?: boolean }) {
           </div>
         </Row>
       )}
-      {!compact && (
+      {!compact && !eink.on && (
         <Row label={tr('夜间背景')} hint={tr('阅读页的日间/夜间按钮会切换到它，再按一次回到日间背景')}>
           <ThemePicker value={r.darkTheme} onChange={v => set({ darkTheme: v })} dark style={r} />
         </Row>
@@ -265,12 +272,16 @@ export function AppearanceControls({ compact = false }: { compact?: boolean }) {
 
 export function BehaviorControls() {
   const [b, set] = useBehavior()
+  const [eink] = useEink()
+  const flow = eink.on ? 'paginated' : b.flow
   return (
     <>
+      {!eink.on && (
       <Row label={tr('翻页方式')}>
         <Segmented value={b.flow} options={[['paginated', tr('左右翻页')], ['scrolled', tr('上下滚动')]]} onChange={v => set({ flow: v })} />
       </Row>
-      {b.flow === 'paginated' && (
+      )}
+      {!eink.on && flow === 'paginated' && (
         <Row label={tr('翻页动画')}>
           <Toggle on={b.animated} onChange={v => set({ animated: v })} />
         </Row>
@@ -301,7 +312,7 @@ export function BehaviorControls() {
           <Toggle on={b.immersive} onChange={v => set({ immersive: v })} />
         </Row>
       )}
-      {(isAndroid || isIOS) && (
+      {(isAndroid || isIOS) && !eink.on && (
         <Row label={tr('音量键翻页')} hint={tr('阅读时音量减翻到下一页、音量加翻到上一页；离开阅读页后恢复调节音量')}>
           <Toggle on={!!b.volumeKeys} onChange={v => set({ volumeKeys: v })} />
         </Row>

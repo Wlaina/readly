@@ -6,6 +6,7 @@
 import AVFoundation
 import CryptoKit
 import MediaPlayer
+import Network
 import SafariServices
 import Security
 import Tauri
@@ -83,6 +84,30 @@ class ReadlyPlugin: Plugin, SFSafariViewControllerDelegate {
       .compactMap { $0 as? UIWindowScene }
       .flatMap { $0.windows }
       .first { $0.isKeyWindow } ?? UIApplication.shared.windows.first
+  }
+
+  // MARK: - 网络：是不是流量（省流模式）
+
+  private var pathMonitor: NWPathMonitor?
+  private var lastMetered: Bool?
+
+  /// 开始监听；是流量（或系统开了低数据模式）时告诉前端，之后变化了再告诉
+  @objc public func watchNetwork(_ invoke: Invoke) {
+    DispatchQueue.main.async {
+      self.lastMetered = nil
+      self.pathMonitor?.cancel()
+      let monitor = NWPathMonitor()
+      monitor.pathUpdateHandler = { [weak self] path in
+        guard let self = self, path.status == .satisfied else { return }
+        let metered = path.isExpensive || path.isConstrained
+        if self.lastMetered == metered { return }
+        self.lastMetered = metered
+        self.eval("window.__readlyNetwork && window.__readlyNetwork(\(metered))")
+      }
+      monitor.start(queue: DispatchQueue.main)
+      self.pathMonitor = monitor
+      invoke.resolve()
+    }
   }
 
   // MARK: - 屏幕常亮、触感

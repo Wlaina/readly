@@ -1,8 +1,9 @@
+import { createPortal } from 'react-dom'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import Sheet from './Sheet'
 import { IconCheck, IconDownload, IconSearch, IconX } from './icons'
 import { tr } from '../lib/i18n'
-import { useStore } from '../lib/store'
+import { useShelf, useStore, saverActive } from '../lib/store'
 import { cancelBrowser, onBrowserHidden, showBrowser } from '../lib/sources/browser'
 import { cancelDownload, downloadToShelf, fetchImage, pauseDownload, tidyBook, useDownloads } from '../lib/sources/download'
 import { wenku8 } from '../lib/sources/wenku8'
@@ -12,6 +13,7 @@ import type { BookRecord } from '../lib/types'
 import { pushOverlay } from '../lib/overlay'
 import { loadCover, peekCover } from '../lib/covers'
 import { checkUpdates, crossRef, findShelfBook, healRef, planUpdate, sameBook, sourceBooks, sourceOf, tidyPlan, useUpdateCheck } from '../lib/sources/update'
+import { isMetered } from '../lib/net'
 import OnlineShelf from './OnlineShelf'
 import { openOnlineInReader } from '../lib/sources/onlinebook'
 import { toggleOnlineShelf, useOnShelf } from '../lib/sources/online'
@@ -26,7 +28,15 @@ function useCover(url: string, referer: string) {
   const [src, setSrc] = useState('')
   useEffect(() => {
     if (!url) return
+    // 省流：没看过的封面不去下，先显示书名首字
+    if (!coverCache.has(url) && saverActive() && isMetered()) return
     let alive = true
+    // 只留最近看过的一百多张，更早的释放掉
+    while (coverCache.size > 120) {
+      const [old, p] = coverCache.entries().next().value!
+      coverCache.delete(old)
+      p.then(s => s && setTimeout(() => URL.revokeObjectURL(s), 5000))
+    }
     if (!coverCache.has(url))
       coverCache.set(
         url,
@@ -102,7 +112,7 @@ export default function SourcesPage() {
   }
   const closeSheet = () => (dismissSheet.current ? dismissSheet.current() : setOpen(null))
   const downloads = useDownloads(s => s.list)
-  const library = useStore(s => s.library)
+  const library = useShelf(s => s.library)
   const fromSources = sourceBooks(library)
   const withUpdates = fromSources.filter(b => b.source!.newVolumes || b.source!.newChapters)
   const [showAll, setShowAll] = useState(false)
@@ -205,7 +215,7 @@ export default function SourcesPage() {
       show(r)
       if ('hits' in r) showToast(tr('在{name}没认出这本书，请在搜索结果里点开它', { name: tr(other.name) }))
       // 验证码 / 登录卡片在页面下方：滚过去
-      setTimeout(() => resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 120)
+      setTimeout(() => resultsRef.current?.scrollIntoView({ behavior: document.documentElement.dataset.motion === 'off' ? 'instant' : 'smooth', block: 'start' } as ScrollIntoViewOptions), 120)
     } catch (e) {
       showToast(tr('换源失败：{e}', { e: errText(e) }))
     } finally {
@@ -551,7 +561,8 @@ function BookSheet({ source, id, onClose }: { source: BookSource; id: string; on
     )
   }
 
-  return (
+  // 挂到最外层：在页面里会被更新提示条、导航栏盖住
+  return createPortal(
     <>
       <div className="scrim dim book-sheet-scrim" onClick={onClose} />
       <Sheet className="book-sheet src-sheet" onClose={onClose} role="dialog" aria-label={book?.title ?? tr('书籍详情')}>
@@ -698,6 +709,7 @@ function BookSheet({ source, id, onClose }: { source: BookSource; id: string; on
           </>
         )}
       </Sheet>
-    </>
+    </>,
+    document.body,
   )
 }

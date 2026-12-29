@@ -4,15 +4,16 @@ import { isProtected, protect, unprotect } from './secret'
 import type { Annotation, BookRecord, Bookmark, Category, CustomFont, Progress } from './types'
 import { DEFAULT_SETTINGS, mergeSettings, type Settings, type ShelfSort } from './settings'
 import { DEFAULT_SYNC, SyncEngine, type SyncConfig, type SyncMemo } from './sync'
-import { cancelOneDriveLogin, loginOneDrive } from './onedrive'
-import { isTauri, paths, readBytes, readJSON, removeFile, writeBytes, writeJSON } from './storage'
+import { initNetwork, isMetered, onNetworkChange } from './net'
+import { cancelOneDriveLogin, loginOneDrive, forgetOneDrive } from './onedrive'
+import { isTauri, paths, readBytes, readJSON, removeFile, writeBytes, writeJSON, writesSettled } from './storage'
 import { openBook, parseImport } from './book'
 import { endTask, runTask, startTask, updateTask, useTasks } from './tasks'
 import { restoreEpubCover, setEpubCover, setEpubMetadata } from './epubedit'
 import { invalidateCover, loadCover } from './covers'
 import { backgroundPut, createFolderFile, deleteFolderFile, isWindowsApp, bringToFront, openUrl, writeFolderFile } from './native'
 import { registerCustomFont, unregisterCustomFont } from './fonts'
-import { dayKey, getDevice, initDevice } from './device'
+import { dayKey, deviceClass, getDevice, initDevice } from './device'
 import { hashBytes } from './book'
 import {
   entryKey,
@@ -34,6 +35,27 @@ export type SyncStatus = 'idle' | 'syncing' | 'ok' | 'error'
 
 interface SyncState extends SyncMemo {
   lastSyncAt?: number
+}
+
+/** 同步时先不传、等着的书籍文件 */
+export interface HeldFiles {
+  /** ask：第一次要下很多本，先问；saver：省流模式；demand：设成了点开再下 */
+  reason: 'ask' | 'saver' | 'demand'
+  down: number
+  downBytes: number
+  up: number
+  upBytes: number
+}
+
+/** 一次要下这么多（本数或大小）才先问一声；零星几本直接下 */
+const ASK_COUNT = 3
+const ASK_BYTES = 20 * 1048576
+
+/** 省流模式现在是不是在起作用（只有手机有这个模式） */
+export function saverActive(cfg: SyncConfig = useStore.getState().sync): boolean {
+  if (deviceClass !== 'mobile') return false
+  const mode = cfg.dataSaver ?? 'auto'
+  return mode === 'on' || (mode === 'auto' && isMetered())
 }
 
 export interface ImportOptions {
@@ -75,6 +97,8 @@ interface State {
   syncStatus: SyncStatus
   syncMessage: string
   syncLog: string[]
+  /** 省流模式或“先问再下”拦下来的书籍文件；没有时为 null */
+  held: HeldFiles | null
   lastSyncAt?: number
   customFonts: CustomFont[]
   toast: string | null
@@ -157,6 +181,8 @@ interface State {
   /** 退出 OneDrive 登录（本机的书和记录都不动） */
   logoutOneDrive: () => void
   runSync: () => Promise<void>
+  /** 拦下来的书怎么办：现在全部传 / 等 Wi-Fi / 以后点开哪本下哪本 */
+  decideFiles: (choice: 'now' | 'wifi' | 'demand') => void
   /** 快速同步：pull 拉取其他设备进度，push 上传本机记录，both 两者都做 */
   syncQuick: (mode: 'pull' | 'push' | 'both', timeoutMs?: number) => Promise<void>
   loadBookFile: (rec: BookRecord) => Promise<Uint8Array>
@@ -177,6 +203,27 @@ const debounced = <T extends unknown[]>(fn: (...a: T) => void, ms: number) => {
 
 let syncState: SyncState = { etags: {}, scanned: {} }
 let syncing: Promise<void> | null = null
+/** 同步进行中又有人要求同步 */
+let syncAgain = false
+/** 这一轮同步里被拦下来的书籍文件 */
+let held: HeldFiles | null = null
+/** 用户点了“现在下载”：这一轮不管省流，全部传 */
+let filesPass = false
+const hold = (reason: HeldFiles['reason'], down: number[], up: number[] = []) => {
+  const sum = (l: number[]) => l.reduce((a, b) => a + b, 0)
+  if (!down.length && !up.length) return
+  held = {
+    // “先问”优先显示
+    reason: held?.reason === 'ask' ? 'ask' : reason,
+    down: (held?.down ?? 0) + down.length,
+    downBytes: (held?.downBytes ?? 0) + sum(down),
+    up: (held?.up ?? 0) + up.length,
+    upBytes: (held?.upBytes ?? 0) + sum(up),
+  }
+}
+/** 手机上还没选过要不要自动下载、而这次又要下很多：先问 */
+const mustAsk = (cfg: SyncConfig, sizes: number[]) =>
+  deviceClass === 'mobile' && cfg.autoDownload === undefined && (sizes.length >= ASK_COUNT || sizes.reduce((a, b) => a + b, 0) >= ASK_BYTES)
 let toastTimer: ReturnType<typeof setTimeout> | undefined
 let autoTimer: ReturnType<typeof setInterval> | undefined
 let folderScan: Promise<void> | null = null
@@ -233,17 +280,26 @@ export function interruptedBook(): string | null {
   }
 }
 
+const sameBytes = (a: Uint8Array, b: Uint8Array) => {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  return true
+}
+
 const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
 
 /**
  * 书架上已删除的书（包括在其他设备上删的，同步过来只有删除标记）：删掉本机还留着的书籍文件和封面。
  * 记录本身留着（删除标记要同步给其他设备）；重新导入同一本书时会恢复进度、书签
  */
+const purged = new Set<string>()
 async function purgeDeletedFiles() {
   const { library } = useStore.getState()
-  const live = new Set(library.filter(b => !b.deletedAt).map(b => b.hash))
   for (const b of library) {
-    if (!b.deletedAt || live.has(b.hash)) continue
+    // 每本只清一次：以前每次同步完都把删过的书挨个再删一遍文件
+    if (!b.deletedAt) purged.delete(b.hash)
+    if (!b.deletedAt || purged.has(b.hash)) continue
+    purged.add(b.hash)
     await removeFile(paths.book(b.hash, b.format)).catch(() => {})
     await removeFile(paths.cover(b.hash)).catch(() => {})
     invalidateCover(b.hash)
@@ -251,22 +307,46 @@ async function purgeDeletedFiles() {
 }
 
 export const useStore = create<State>((set, get) => {
-  const persistLibrary = debounced(() => writeJSON(paths.library, get().library), 2500)
-  const persistCategories = debounced(() => writeJSON(paths.categories, get().categories), 300)
+  /** 还没落盘的文件：离开应用时只写这些，没变的不白写一遍 */
+  const dirty = new Map<string, () => Promise<unknown>>()
+  const persister = (path: string, write: () => Promise<unknown>, ms: number) => {
+    const flush = debounced(() => {
+      const job = dirty.get(path)
+      dirty.delete(path)
+      job?.().catch(e => console.warn('保存失败', path, e))
+    }, ms)
+    return () => {
+      dirty.set(path, write)
+      flush()
+    }
+  }
+  const saveNow = async () => {
+    const jobs = [...dirty.values()]
+    dirty.clear()
+    await Promise.allSettled(jobs.map(j => j()))
+    await writesSettled()
+  }
+  const persistLibrary = persister(paths.library, () => writeJSON(paths.library, get().library), 2500)
+  const persistCategories = persister(paths.categories, () => writeJSON(paths.categories, get().categories), 300)
   const setCategories = (categories: Category[]) => {
     set({ categories })
     persistCategories()
   }
-  const persistSettings = debounced(() => writeJSON(paths.settings, get().settings), 500)
-  const persistFolders = debounced(() => writeJSON(paths.folders, get().folders), 300)
+  const persistSettings = persister(paths.settings, () => writeJSON(paths.settings, get().settings), 500)
+  const persistFolders = persister(paths.folders, () => writeJSON(paths.folders, get().folders), 300)
   // 写盘时把 WebDAV 密码加密（见 lib/secret.ts）；内存里仍是明文
-  const persistSync = debounced(async () => {
-    const config = get().sync
-    writeJSON(paths.sync, {
-      config: { ...config, password: await protect(config.password), odRefresh: config.odRefresh ? await protect(config.odRefresh) : config.odRefresh },
-      state: syncState,
-    })
-  }, 300)
+  const persistSync = persister(
+    paths.sync,
+    async () => {
+      const config = get().sync
+      const password = await protect(config.password)
+      const odRefresh = config.odRefresh ? await protect(config.odRefresh) : config.odRefresh
+      // 加密要等一会儿，期间又改过：那一次会自己再存，不能用这份旧的盖掉
+      if (get().sync !== config) return
+      await writeJSON(paths.sync, { config: { ...config, password, odRefresh }, state: syncState })
+    },
+    300,
+  )
 
   /** 从 EPUB 文件里提取封面并保存；没有封面的书也做个标记，不再反复尝试 */
   const extractCover = async (hash: string, format: string, bytes: Uint8Array) => {
@@ -338,9 +418,13 @@ export const useStore = create<State>((set, get) => {
   /** 保存解析好的书：写文件、写封面、更新书架 */
   const storeParsed = async (parsed: Awaited<ReturnType<typeof parseImport>>, extra: Partial<BookRecord>) => {
     const { rec, bytes, cover } = parsed
-    const exist = get().library.find(b => b.hash === rec.hash)
     await writeBytes(paths.book(rec.hash, rec.format), bytes)
-    if (cover) await writeBytes(paths.cover(rec.hash), new Uint8Array(await cover.arrayBuffer()))
+    if (cover) {
+      await writeBytes(paths.cover(rec.hash), new Uint8Array(await cover.arrayBuffer()))
+      invalidateCover(rec.hash)
+    }
+    // 写文件要花时间：写完再取最新的记录，免得把这期间同步来的进度盖回去
+    const exist = get().library.find(b => b.hash === rec.hash)
     const now = Date.now()
     const next: BookRecord = exist
       ? {
@@ -373,6 +457,8 @@ export const useStore = create<State>((set, get) => {
         },
         localBookPath: rec => (isTauri ? paths.book(rec.hash, rec.format) : null),
         saveOneDriveToken: t => {
+          // 已经退出登录了：不能把令牌存回去
+          if (!get().sync.odRefresh) return
           set({ sync: { ...get().sync, odRefresh: t } })
           persistSync()
         },
@@ -415,12 +501,42 @@ export const useStore = create<State>((set, get) => {
         },
         getSettings: () => get().settings,
         applySettings: s => {
-          // 引导是否看过只属于这台设备，不被云端设置覆盖
-          set({ settings: { ...mergeSettings(s), onboarded: get().settings.onboarded } })
+          // 引导是否看过、墨水屏模式只属于这台设备，不被云端设置覆盖
+          const own = get().settings
+          set({ settings: { ...mergeSettings(s), onboarded: own.onboarded, eink: own.eink } })
           persistSettings()
         },
         getCategories: () => get().categories,
         saveCategories: setCategories,
+        planTransfer: (up, down) => {
+          if (filesPass) return { up, down }
+          const cfg = get().sync
+          const size = (b: BookRecord) => b.size || 0
+          const fresh = down.filter(b => !b.hasFile)
+          const newer = down.filter(b => b.hasFile)
+          const saver = saverActive(cfg)
+          if (mustAsk(cfg, fresh.map(size))) {
+            hold('ask', fresh.map(size))
+            if (saver) hold('saver', newer.map(size), up.map(size))
+            return saver ? { up: [], down: [] } : { up, down: newer }
+          }
+          if (saver) {
+            hold('saver', (cfg.autoDownload === false ? newer : down).map(size), up.map(size))
+            return { up: [], down: [] }
+          }
+          if (cfg.autoDownload === false) {
+            hold('demand', fresh.map(size))
+            return { up, down: newer }
+          }
+          return { up, down }
+        },
+        allowImport: sizes => {
+          if (filesPass) return true
+          if (mustAsk(get().sync, sizes)) return hold('ask', sizes), false
+          if (saverActive()) return hold('saver', sizes), false
+          return true
+        },
+        canTransfer: () => filesPass || !saverActive(),
         log,
       },
       syncState,
@@ -436,7 +552,13 @@ export const useStore = create<State>((set, get) => {
     clearInterval(autoTimer)
     const min = get().sync.interval
     // 在后台（手机切走、电脑最小化）时不跑：回到前台超过一分钟会立刻同步一次
-    if (canSync() && min > 0) autoTimer = setInterval(() => !document.hidden && get().runSync(), min * 60_000)
+    if (canSync() && min > 0)
+      autoTimer = setInterval(() => {
+        if (document.hidden) return
+        // 省流时定时同步放慢到半小时一次；打开书、合上书、切回应用时照常同步
+        if (saverActive() && Date.now() - (get().lastSyncAt ?? 0) < 30 * 60_000) return
+        get().runSync()
+      }, min * 60_000)
     watchOneDrive()
   }
 
@@ -471,6 +593,7 @@ export const useStore = create<State>((set, get) => {
     syncStatus: 'idle',
     syncMessage: '',
     syncLog: [],
+    held: null,
     customFonts: [],
     toast: null,
     reading: null,
@@ -517,6 +640,11 @@ export const useStore = create<State>((set, get) => {
       setTimeout(backfillCovers, 4000)
       // 字体异步注册，不阻塞首屏
       for (const f of fonts) readBytes(paths.font(f.id, f.ext)).then(bytes => bytes && registerCustomFont(f, bytes))
+      initNetwork()
+      // 连上 Wi-Fi 了：把省流时攒着的书传掉
+      onNetworkChange(metered => {
+        if (!metered && get().held?.reason === 'saver') get().runSync()
+      })
       if (canSync()) setTimeout(() => get().runSync(), 1200)
       scheduleAuto()
       // 书籍文件夹：启动后扫一次，之后每 2 分钟扫一次（阅读时不打扰）
@@ -590,7 +718,7 @@ export const useStore = create<State>((set, get) => {
       runBeforeLeave()
       markSession(get().reading)
       // 立刻落盘：手机上应用随时可能被系统回收，电脑上窗口马上就要关
-      const saved = Promise.all([writeJSON(paths.library, get().library), writeJSON(paths.settings, get().settings)]).catch(() => {})
+      const saved = saveNow()
       if (canSync()) {
         // 安卓：把内容交给原生线程去传，网页被暂停也不影响
         const up = engine().ownUpload()
@@ -741,7 +869,12 @@ export const useStore = create<State>((set, get) => {
               const key = entryKey(e)
               if (tid) updateTask(tid, { loaded: done++, detail: entryName(e) })
               try {
-                const bytes = await readFolderEntry(folder, e)
+                const bytes = await readFolderEntry(folder, e).catch(() => null)
+                // 暂时读不到（OneDrive 还没下到本机、被别的程序占着）：不算坏文件，下次扫描再试
+                if (!bytes) {
+                  failed.push(entryName(e))
+                  continue
+                }
                 const hash = await hashBytes(bytes)
                 const exist = live(hash)
                 if (exist?.hasFile) {
@@ -785,7 +918,7 @@ export const useStore = create<State>((set, get) => {
             error = err instanceof Error ? err.message : String(err)
           }
           set({
-            folders: get().folders.map(f => (f.id === folder.id ? { ...f, known, paths, count, error, failed, lastScan: Date.now() } : f)),
+            folders: get().folders.map(f => (f.id === folder.id ? { ...f, known: { ...f.known, ...known }, paths: { ...f.paths, ...paths }, count, error, failed, lastScan: Date.now() } : f)),
           })
         }
         persistFolders()
@@ -1006,7 +1139,7 @@ export const useStore = create<State>((set, get) => {
           ...b,
           readStats: {
             ...b.readStats,
-            [id]: { ms: cur.ms + ms, days: { ...cur.days, [day]: (cur.days[day] ?? 0) + ms }, device: name },
+            [id]: { ms: cur.ms + ms, days: { ...cur.days, [day]: (cur.days?.[day] ?? 0) + ms }, device: name },
           },
           updatedAt: Date.now(),
         }
@@ -1073,7 +1206,7 @@ export const useStore = create<State>((set, get) => {
       if (!cur) return putBooks([rec])
       // 旧版本建的记录是“仅本机、有文件”：改成随书架同步、没有文件
       if (cur.localOnly || cur.hasFile || cur.deletedAt)
-        patchBook(cur.hash, b => ({ ...b, localOnly: undefined, hasFile: false, deletedAt: undefined, updatedAt: Date.now() }))
+        patchBook(cur.hash, b => ({ ...b, localOnly: undefined, hasFile: false, deletedAt: undefined, ...(b.deletedAt ? { metaUpdatedAt: Date.now() } : {}), updatedAt: Date.now() }))
     },
 
     setOnlineShelfRecord(base, shelved) {
@@ -1122,6 +1255,12 @@ export const useStore = create<State>((set, get) => {
     async updateBookFile(hash, bytes, fileName, folderRef) {
       const rec = get().library.find(b => b.hash === hash)
       if (!rec) return
+      // 和书架上的一模一样（多半是 Readly 或 OneDrive 自己刚写的）：没有改动，只记下位置
+      const old = folderRef && rec.hasFile ? await readBytes(paths.book(hash, rec.format)).catch(() => null) : null
+      if (old && sameBytes(old, bytes)) {
+        patchBook(hash, b => ({ ...b, folderRef, ...(b.pendingUpload ? {} : { fileRevLocal: b.fileRev }) }))
+        return
+      }
       const parsed = await parseImport(new File([bytes as BlobPart], fileName))
       await writeBytes(paths.book(hash, rec.format), bytes)
       if (parsed.cover) {
@@ -1244,6 +1383,7 @@ export const useStore = create<State>((set, get) => {
     },
 
     logoutOneDrive() {
+      forgetOneDrive()
       get().updateSync({ odRefresh: '', odAccount: '' })
       log(tr('已退出 OneDrive'))
     },
@@ -1262,16 +1402,24 @@ export const useStore = create<State>((set, get) => {
 
     async runSync() {
       if (!canSync()) return
-      if (syncing) return syncing
+      if (syncing) {
+        // 这一轮已经过了一半，刚加的书、刚改的封面可能赶不上：结束后再补一轮
+        syncAgain = true
+        return syncing
+      }
       set({ syncStatus: 'syncing' })
       const light = !!get().reading
+      // 同步途中换了账号 / 目录时 syncState 会换成新的一份：这一轮的结果只记在自己那份里
+      const memo = syncState
       const taskId = startTask('sync', light ? tr('同步阅读记录（阅读中，书籍文件稍后同步）') : tr('全量同步'))
       currentSyncTask = taskId
       syncing = (async () => {
         try {
           if (light) deferredHeavy = true
-          syncState = { ...syncState, ...(await engine().syncAll({ light })), lastSyncAt: Date.now() }
-          set({ syncStatus: 'ok', lastSyncAt: syncState.lastSyncAt })
+          else held = null
+          await engine().syncAll({ light })
+          memo.lastSyncAt = Date.now()
+          set({ syncStatus: 'ok', lastSyncAt: memo.lastSyncAt, ...(light ? {} : { held }) })
           persistSync()
           endTask(taskId)
           void purgeDeletedFiles()
@@ -1286,9 +1434,30 @@ export const useStore = create<State>((set, get) => {
         } finally {
           syncing = null
           currentSyncTask = null
+          if (!light) filesPass = false
+          const again = syncAgain
+          syncAgain = false
+          if ((memo !== syncState || again) && canSync()) setTimeout(() => get().runSync(), 0)
         }
       })()
       return syncing
+    },
+
+    decideFiles(choice) {
+      if (choice === 'demand') {
+        get().updateSync({ autoDownload: false })
+        set({ held: get().held && { ...get().held!, reason: 'demand' } })
+        return
+      }
+      // 选过一次就不再问；“等 Wi-Fi”时确保省流是开着的
+      get().updateSync({ autoDownload: true, ...(choice === 'wifi' && get().sync.dataSaver === 'off' ? { dataSaver: 'auto' as const } : {}) })
+      const start = () => {
+        filesPass = choice === 'now'
+        get().runSync()
+      }
+      // 正好在同步：等这一轮结束再开始，不然“全部下载”会落空
+      if (syncing) void syncing.then(start)
+      else start()
     },
 
     async syncQuick(mode, timeoutMs = 0) {
@@ -1317,9 +1486,11 @@ export const useStore = create<State>((set, get) => {
       const local = await readBytes(paths.book(rec.hash, rec.format))
       if (local) return local
       if (!canSync()) throw new Error(tr('本机没有这本书的文件，且未配置同步'))
-      get().showToast(tr('正在从云端下载…'))
+      const mb = rec.size ? `${(rec.size / 1048576).toFixed(1)} MB` : ''
+      get().showToast(saverActive() && isMetered() && mb ? tr('正在用流量下载（{size}）…', { size: mb }) : tr('正在从云端下载…'))
       const bytes = await engine().downloadFile(rec)
-      patchBook(rec.hash, b => ({ ...b, hasFile: true }))
+      // 连同文件版本一起记下，否则改过信息的书下次同步又会整本再下一遍
+      patchBook(rec.hash, b => ({ ...b, hasFile: true, fileRevLocal: rec.fileRev ?? b.fileRevLocal, size: bytes.byteLength }))
       return bytes
     },
 

@@ -1,3 +1,4 @@
+import { isEink } from '../lib/eink'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { tr } from '../lib/i18n'
 
@@ -104,7 +105,8 @@ export default function TocPanel({
   const [markRatio, setMarkRatio] = useState<number | null>(null)
   /** 每一卷在进度条上的位置 */
   const [ticks, setTicks] = useState<{ id: string; at: number; label: string }[]>([])
-  const [bubble, setBubble] = useState<string | null>(null)
+  const [dragging, setDragging] = useState(false)
+  const bubbleRef = useRef<HTMLSpanElement>(null)
 
   // 滚动时只挪滑块（直接改样式，不重渲染几百行目录）；卷刻度、上次读到的位置只在列表变化、尺寸变化时重算
   const syncThumb = useCallback(() => {
@@ -176,21 +178,45 @@ export default function TocPanel({
     })
   }
 
-  const scrollToRatio = (clientY: number) => {
+  /** 拖动时每帧最多算一次；气泡的字直接改，不让几千行目录跟着重渲染 */
+  const dragRaf = useRef(0)
+  const dragY = useRef(0)
+  const dragTo = (y: number) => {
+    dragY.current = y
+    if (dragRaf.current) return
+    dragRaf.current = requestAnimationFrame(() => {
+      dragRaf.current = 0
+      scrollToRatio(dragY.current)
+    })
+  }
+  /** 墨水屏：拖的时候列表不动，只在气泡里告诉你会到哪一章（一秒最多换三四次），松手才跳过去 */
+  const previewAt = useRef(0)
+  const preview = (y: number) => {
+    if (Date.now() - previewAt.current < 280) return
+    previewAt.current = Date.now()
+    scrollToRatio(y, true)
+  }
+  useEffect(() => () => cancelAnimationFrame(dragRaf.current), [])
+
+  const scrollToRatio = (clientY: number, dry = false) => {
     const rail = railRef.current
     const el = listRef.current
     if (!rail || !el) return
     const rect = rail.getBoundingClientRect()
     const r = Math.min(1, Math.max(0, (clientY - rect.top - THUMB / 2) / (rect.height - THUMB)))
-    el.scrollTop = r * (el.scrollHeight - el.clientHeight)
+    const top = r * (el.scrollHeight - el.clientHeight)
+    if (!dry) el.scrollTop = top
     // 气泡里显示滚到了哪一行（有分卷时带上卷名）
-    const mid = el.scrollTop + el.clientHeight / 2
-    let hit: HTMLElement | null = null
-    for (const row of el.querySelectorAll<HTMLElement>('.toc-item')) {
-      if (row.offsetTop > mid) break
-      hit = row
+    const mid = (dry ? top : el.scrollTop) + el.clientHeight / 2
+    const items = el.querySelectorAll<HTMLElement>('.toc-item')
+    let lo = 0
+    let hi = items.length - 1
+    while (lo < hi) {
+      const m = (lo + hi + 1) >> 1
+      if (items[m].offsetTop > mid) hi = m - 1
+      else lo = m
     }
-    setBubble(hit?.dataset.label ?? null)
+    if (bubbleRef.current) bubbleRef.current.textContent = items[lo]?.dataset.label ?? ''
   }
 
   return (
@@ -227,16 +253,20 @@ export default function TocPanel({
       {scrollable && (
         <div
           ref={railRef}
-          className={`toc-rail ${bubble !== null ? 'dragging' : ''}`}
+          className={`toc-rail ${dragging ? 'dragging' : ''}`}
           onPointerDown={e => {
             e.currentTarget.setPointerCapture(e.pointerId)
-            scrollToRatio(e.clientY)
+            setDragging(true)
+            if (!isEink()) dragTo(e.clientY)
           }}
           onPointerMove={e => {
-            if (e.currentTarget.hasPointerCapture(e.pointerId)) scrollToRatio(e.clientY)
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) isEink() ? preview(e.clientY) : dragTo(e.clientY)
           }}
-          onPointerUp={() => setBubble(null)}
-          onPointerCancel={() => setBubble(null)}
+          onPointerUp={e => {
+            if (isEink()) scrollToRatio(e.clientY)
+            setDragging(false)
+          }}
+          onPointerCancel={() => setDragging(false)}
         >
           {/* 每一卷一个小刻度；正在读的那一卷更亮更长 */}
           {hasGroups &&
@@ -251,7 +281,7 @@ export default function TocPanel({
             />
           )}
           <b className="toc-thumb" ref={thumbRef}>
-            {bubble !== null && <span className="toc-bubble">{bubble}</span>}
+            {dragging && <span className="toc-bubble" ref={bubbleRef} />}
           </b>
         </div>
       )}

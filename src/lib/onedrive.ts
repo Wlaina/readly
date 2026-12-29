@@ -96,6 +96,7 @@ export async function loginOneDrive(clientId: string, openUrl: (url: string) => 
     scope: SCOPES,
   })
   if (!tok.refresh_token) throw new Error(tr('微软没有返回长期登录凭据，请确认应用注册里勾了 offline_access'))
+  forgetOneDrive()
   cache.set(clientId, { access: tok.access_token, exp: Date.now() + Number(tok.expires_in ?? 3600) * 1000, refresh: tok.refresh_token })
   // 账号名（显示用）
   let account = ''
@@ -114,6 +115,13 @@ export const cancelOneDriveLogin = () => invoke('oauth_cancel').catch(() => {})
 
 /** 各个 OneDrive 实例共用的令牌缓存（同步引擎每次同步都会新建实例） */
 const cache = new Map<string, { access: string; exp: number; refresh: string }>()
+/** 正在进行的续期：同时来的几个请求等同一次，不各续各的 */
+const renewing = new Map<string, Promise<string>>()
+/** 退出登录：令牌全部作废，正在续期的那次结果也不要 */
+export function forgetOneDrive() {
+  cache.clear()
+  renewing.clear()
+}
 
 /* ---------- 读写 ---------- */
 
@@ -140,13 +148,26 @@ export class OneDrive implements RemoteStore {
   async token(): Promise<string> {
     const c = cache.get(this.clientId)
     if (c && c.exp - Date.now() > 120_000) return c.access
+    let p = renewing.get(this.clientId)
+    if (!p) {
+      p = this.renew(c?.refresh ?? this.refreshToken, () => renewing.get(this.clientId) === p).finally(() => {
+        if (renewing.get(this.clientId) === p) renewing.delete(this.clientId)
+      })
+      renewing.set(this.clientId, p)
+    }
+    return p
+  }
+
+  private async renew(old: string, valid: () => boolean): Promise<string> {
     const tok = await tokenRequest({
       client_id: this.clientId,
       grant_type: 'refresh_token',
-      refresh_token: c?.refresh ?? this.refreshToken,
+      refresh_token: old,
       scope: SCOPES,
     })
-    const refresh = tok.refresh_token ?? c?.refresh ?? this.refreshToken
+    // 续期途中退出了登录、或换了账号：不能把旧账号的令牌写回去
+    if (!valid()) throw new DavError(401, tr('OneDrive 登录已失效，请重新登录'))
+    const refresh = tok.refresh_token ?? old
     cache.set(this.clientId, { access: tok.access_token, exp: Date.now() + Number(tok.expires_in ?? 3600) * 1000, refresh })
     if (refresh !== this.refreshToken) {
       this.refreshToken = refresh

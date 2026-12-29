@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import { haptic } from '../lib/native'
+import { isEink } from '../lib/eink'
 
 /** 滑动时在一项上停留这么久才真正切页：快速划过的中间页不再一个个加载 */
 const COMMIT_MS = 110
@@ -99,6 +100,8 @@ export default function Dock<T extends string>({
           /* 个别环境不支持捕获，不影响点按 */
         }
         start.current = { x: e.clientX, y: e.clientY, moved: false }
+        // 墨水屏：没有长按滑动那一套，松手时在哪一项就去哪一页，画面只变一次
+        if (isEink()) return
         const { clientX: x, clientY: y } = e
         timer.current = setTimeout(() => {
           scrubbing.current = true
@@ -110,7 +113,7 @@ export default function Dock<T extends string>({
       }}
       onPointerMove={e => {
         const s = start.current
-        if (!s) return
+        if (!s || isEink()) return
         if (scrubbing.current) return go(indexAt(e.clientX, e.clientY))
         // 长按判定前就移动了：直接进入滑动模式（按住拖动也能切换）
         if (Math.hypot(e.clientX - s.x, e.clientY - s.y) > 10) {

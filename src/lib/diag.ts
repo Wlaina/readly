@@ -17,6 +17,9 @@ const MAX = 1500
 const FILE = 'logs/diag.json'
 let entries: Entry[] = []
 let dirty = false
+/** 有警告、错误还没写盘：很快就写；普通记录不急，攒着，切到后台时一起写（省电、少磨闪存） */
+let urgent = false
+let lastFlush = 0
 
 const fmt = (a: unknown): string => {
   if (a instanceof Error) return `${a.name}: ${a.message}${a.stack ? `\n${a.stack.split('\n').slice(1, 5).join('\n')}` : ''}`
@@ -48,6 +51,7 @@ export function diag(level: Entry['level'], ...args: unknown[]) {
     return
   }
   repeat = 0
+  if (level === 'warn' || level === 'error') urgent = true
   entries.push({ t: Date.now(), level, msg })
   if (entries.length > MAX) entries = entries.slice(-MAX)
   dirty = true
@@ -146,7 +150,7 @@ export function installDiagnostics() {
       entries = [...old.slice(-(MAX / 2)), { t: Date.now(), level: 'info' as const, msg: '—— 本次启动 ——' }, ...entries].slice(-MAX)
     })
     .catch(() => {})
-  setInterval(flush, 30_000)
+  setInterval(() => (urgent || Date.now() - lastFlush > 300_000) && flush(), 30_000)
   diag('info', `启动 · ${navigator.userAgent}`)
   // 上一次是怎么退出的（崩溃？被系统回收？）：排查“突然回到桌面”用
   const exits = exitReasons()
@@ -157,7 +161,8 @@ export function installDiagnostics() {
 
 function flush() {
   if (!dirty) return
-  dirty = false
+  dirty = urgent = false
+  lastFlush = Date.now()
   writeBytes(FILE, new TextEncoder().encode(JSON.stringify(entries))).catch(() => {})
 }
 
@@ -216,12 +221,12 @@ export function showBootError(err: unknown) {
     ].join('\n')
     const box = document.createElement('div')
     box.style.cssText =
-      'position:fixed;inset:0;z-index:2147483647;background:#1b1714;color:#f3e9dc;padding:calc(env(safe-area-inset-top) + 16px) 16px 16px;display:flex;flex-direction:column;gap:10px;font:13px/1.5 ui-monospace,monospace'
+      'position:fixed;inset:0;z-index:2147483647;background:#1b1714;color:#f3e9dc;padding:calc(var(--inset-top, env(safe-area-inset-top)) + 16px) 16px 16px;display:flex;flex-direction:column;gap:10px;font:13px/1.5 ui-monospace,monospace'
     const pre = document.createElement('pre')
     pre.textContent = text
     pre.style.cssText = 'flex:1;overflow:auto;white-space:pre-wrap;word-break:break-all;margin:0;-webkit-user-select:text;user-select:text'
     const row = document.createElement('div')
-    row.style.cssText = 'display:flex;gap:10px;padding-bottom:env(safe-area-inset-bottom)'
+    row.style.cssText = 'display:flex;gap:10px;padding-bottom:var(--inset-bottom, env(safe-area-inset-bottom))'
     const btn = (label: string, fn: () => void) => {
       const b = document.createElement('button')
       b.textContent = label

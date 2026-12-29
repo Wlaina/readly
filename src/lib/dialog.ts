@@ -4,6 +4,7 @@
  * 需要附带一个复选框时用 askConfirmCheck，返回 { ok, checked }。
  */
 import { create } from 'zustand'
+import { pushOverlay } from './overlay'
 
 export interface ConfirmOptions {
   title: string
@@ -28,6 +29,16 @@ interface DialogState {
 
 export const useDialog = create<DialogState>(() => ({ current: null }))
 
+/** 弹窗也占一条返回键记录：安卓按返回键等于“取消”，不会把下面的页面退掉 */
+let dismiss: (() => void) | null = null
+let answer: { ok: boolean; checked: boolean } = { ok: false, checked: false }
+const settle = () => {
+  dismiss = null
+  const cur = useDialog.getState().current
+  useDialog.setState({ current: null })
+  cur?.resolve(answer.ok, answer.checked)
+}
+
 export function askConfirm(opts: ConfirmOptions): Promise<boolean> {
   return askConfirmCheck(opts).then(r => r.ok)
 }
@@ -38,11 +49,15 @@ export function askConfirmCheck(opts: ConfirmOptions & { check?: ConfirmCheck })
     // 同时只显示一个：旧的视为取消
     useDialog.getState().current?.resolve(false, false)
     useDialog.setState({ current: { ...opts, resolve: (ok, checked) => resolve({ ok, checked }) } })
+    answer = { ok: false, checked: false }
+    dismiss ??= pushOverlay(settle)
   })
 }
 
+/** 先退掉返回键记录，退完（popstate）再把结果交给调用方：它接着打开或关闭别的面板时，历史记录已经是干净的 */
 export function closeDialog(ok: boolean, checked = false) {
-  const cur = useDialog.getState().current
-  useDialog.setState({ current: null })
-  cur?.resolve(ok, checked)
+  if (!useDialog.getState().current) return
+  answer = { ok, checked }
+  if (dismiss) dismiss()
+  else settle()
 }

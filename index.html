@@ -17,6 +17,12 @@
           var sys = a && a.isSystemDark ? a.isSystemDark() : matchMedia('(prefers-color-scheme: dark)').matches
           t = sys ? 'dark' : 'light'
         }
+        // 墨水屏模式：第一帧就是白底黑字
+        var e = localStorage.getItem('readly.eink')
+        if (e) {
+          document.documentElement.dataset.eink = e
+          t = 'light'
+        }
         document.documentElement.dataset.theme = t
       } catch (e) {}
       // 背景和底栏先藏着，等书架准备好再一起淡入（见 App.tsx）

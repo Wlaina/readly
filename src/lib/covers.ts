@@ -27,10 +27,28 @@ export function onCoverReady(hash: string, size: CoverSize, cb: (url: string) =>
 }
 
 /** 已经准备好的封面地址（没有就返回 undefined，不触发读取） */
-export const peekCover = (hash: string, size: CoverSize = 'thumb') => urls.get(key(hash, size))
+export function peekCover(hash: string, size: CoverSize = 'thumb') {
+  const k = key(hash, size)
+  const url = urls.get(k)
+  // 挪到最后：清理时先清最久没用到的
+  if (url) urls.delete(k), urls.set(k, url)
+  return url
+}
+
+/** 内存里最多留多少张封面；更早的释放掉，再用到时从磁盘读缩好的图 */
+const KEEP: Record<CoverSize, number> = { thumb: 400, large: 24 }
+function trim(size: CoverSize) {
+  const keys = [...urls.keys()].filter(k => k.endsWith(`|${size}`))
+  for (const k of keys.slice(0, Math.max(0, keys.length - KEEP[size]))) {
+    URL.revokeObjectURL(urls.get(k)!)
+    urls.delete(k)
+  }
+}
 
 /** 正在删除某本书磁盘上的缩略图：重新读取前要等它删完，否则会读到旧图 */
 const clearing = new Map<string, Promise<unknown>>()
+/** 正在把缩略图写进磁盘：作废时要等它写完再删，否则旧图会在删除之后又落到磁盘上 */
+const saving = new Map<string, Promise<unknown>>()
 
 export function invalidateCover(hash: string) {
   for (const size of ['thumb', 'large'] as CoverSize[]) {
@@ -42,7 +60,12 @@ export function invalidateCover(hash: string) {
   }
   colorCache.delete(hash)
   backdropCache.delete(hash)
-  const job = Promise.all((['thumb', 'large'] as CoverSize[]).map(size => removeFile(paths.coverCache(hash, size)).catch(() => {}))).finally(() => {
+  const job = Promise.all(
+    (['thumb', 'large'] as CoverSize[]).map(async size => {
+      await saving.get(key(hash, size))
+      await removeFile(paths.coverCache(hash, size)).catch(() => {})
+    }),
+  ).finally(() => {
     if (clearing.get(hash) === job) clearing.delete(hash)
   })
   clearing.set(hash, job)
@@ -117,10 +140,12 @@ export function loadCover(hash: string, size: CoverSize = 'thumb'): Promise<stri
         // 确实缩小了才存盘（原图本来就小的，下次直接读原图）
         if (out !== src && loading.get(k) === p) {
           const small = out
-          small
+          const job = small
             .arrayBuffer()
             .then(b => writeBytes(cachePath, new Uint8Array(b)))
             .catch(() => {})
+            .finally(() => saving.get(k) === job && saving.delete(k))
+          saving.set(k, job)
         }
       }
       // 读取途中封面被更新（作废）了：这次的结果不要
@@ -141,6 +166,7 @@ export function loadCover(hash: string, size: CoverSize = 'thumb'): Promise<stri
         }
       }
       urls.set(k, url)
+      trim(size)
       for (const cb of [...(waiters.get(k) ?? [])]) cb(url)
       return url
     }).finally(() => {
@@ -271,6 +297,7 @@ export async function coverColor(hash: string, hasCover = true): Promise<string>
   if (hit) return hit
   const url = peekCover(hash, 'thumb') ?? peekCover(hash, 'large') ?? (hasCover ? await loadCover(hash, 'thumb').catch(() => null) : null)
   let color = genColors(hash)[0]
+  let real = !hasCover
   if (url) {
     try {
       const img = new Image()
@@ -298,10 +325,12 @@ export async function coverColor(hash: string, hasCover = true): Promise<string>
       }
       const hex = (v: number) => Math.round(Math.min(255, v)).toString(16).padStart(2, '0')
       color = `#${hex(r / w)}${hex(g / w)}${hex(b / w)}`
+      real = true
     } catch {
       /* 读不到就用生成封面的颜色 */
     }
   }
-  colorCache.set(hash, color)
+  // 有封面却没读到（正在换封面）：这次先用代替的颜色，但不记住
+  if (real) colorCache.set(hash, color)
   return color
 }

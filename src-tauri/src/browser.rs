@@ -171,41 +171,61 @@ async fn load(
     let selector = selector.unwrap_or_default();
     let js = probe(&selector, &extract.unwrap_or_default(), no_html, wait_all);
     let limit = Duration::from_millis(timeout_ms.unwrap_or(30_000));
-    let start = Instant::now();
+    let mut start = Instant::now();
+    // 第一次遇到人机验证的时刻；此刻是不是还停在验证上；验证窗口弹出来过没有
     let mut challenged_at: Option<Instant> = None;
+    let mut challenging = false;
+    let mut shown = false;
+    let close = |shown: bool| {
+        if shown {
+            let _ = w.hide();
+            let _ = app.emit("browser-challenge", false);
+        }
+    };
     loop {
         tokio::time::sleep(Duration::from_millis(200)).await;
         if CANCEL_GEN.load(Ordering::SeqCst) != gen {
-            if challenged_at.is_some() {
-                let _ = w.hide();
-            }
+            close(shown);
             return Err("已取消".into());
         }
         let r = eval(&w, &js).await.unwrap_or_else(|e| format!("ERR:{e}"));
         if let Some(t) = r.strip_prefix("BLOCKED:") {
+            close(shown);
             return Err(format!("网站暂时拒绝访问（{t}），稍后重试"));
         }
         if let Some(rest) = r.strip_prefix("OK:") {
-            if challenged_at.is_some() {
-                let _ = w.hide();
-                let _ = app.emit("browser-challenge", false);
-            }
+            close(shown);
             return serde_json::from_str(rest).map_err(|e| e.to_string());
         }
         if r == "CHALLENGE" {
             // 自动验证一般几秒内就过；超过 4 秒还在，就请用户手动完成（不计入超时）
             let since = *challenged_at.get_or_insert_with(Instant::now);
-            if since.elapsed() > Duration::from_secs(4) && !w.is_visible().unwrap_or(false) {
+            challenging = true;
+            let visible = w.is_visible().unwrap_or(false);
+            // 弹出来以后你自己关掉了：就是不想验证，不再反复弹
+            if shown && !visible {
+                close(true);
+                return Err("人机验证未完成".into());
+            }
+            if since.elapsed() > Duration::from_secs(4) && !visible {
+                shown = true;
                 let _ = w.show();
                 let _ = w.set_focus();
                 let _ = app.emit("browser-challenge", true);
             }
             if since.elapsed() > Duration::from_secs(300) {
+                close(shown);
                 return Err("人机验证未完成".into());
             }
             continue;
         }
-        if challenged_at.is_none() && start.elapsed() > limit {
+        // 验证过了，正在打开真正的网页：重新开始计时，打不开也要能超时
+        if challenging {
+            challenging = false;
+            start = Instant::now();
+        }
+        if start.elapsed() > limit {
+            close(shown);
             return Err(format!("网页加载超时（{r}）"));
         }
     }

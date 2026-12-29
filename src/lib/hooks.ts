@@ -39,7 +39,9 @@ export function useSystemDark() {
 export function useAppDark() {
   const theme = useStore(s => s.settings.appTheme)
   const sys = useSystemDark()
-  return theme === 'dark' || (theme === 'system' && sys)
+  // 墨水屏模式固定白底黑字
+  const eink = useStore(s => !!s.settings.eink?.on)
+  return !eink && (theme === 'dark' || (theme === 'system' && sys))
 }
 
 /** 电脑端且窗口足够宽：导航放到左侧、书架用更高密度 */
@@ -59,7 +61,9 @@ export function useDesktopLayout() {
 export function enterReader(hash: string) {
   // 先在书架上量好封面的位置、启动“翻开封面”的动画，再切到阅读器
   setOpenMs(openFx(hash))
-  history.pushState({ reader: hash }, '')
+  // 已经在读另一本（例如从文件管理器打开）：换掉那条记录，不叠第二层，否则按返回退不出去
+  if (history.state?.reader) history.replaceState({ reader: hash }, '')
+  else history.pushState({ reader: hash }, '')
   useStore.getState().openReader(hash)
 }
 export function exitReader() {
@@ -75,6 +79,7 @@ export function setAppTheme(theme: 'system' | 'light' | 'dark') {
 /** 毫秒 → “3 小时 12 分” */
 export function formatDuration(ms: number) {
   const min = Math.floor(ms / 60_000)
+  if (ms <= 0) return tr('{n} 分钟', { n: 0 })
   if (min < 1) return tr('不到 1 分钟')
   if (min < 60) return tr('{n} 分钟', { n: min })
   const h = Math.floor(min / 60)

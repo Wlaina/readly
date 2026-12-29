@@ -14,7 +14,11 @@ export function pushOverlay(close: () => void): () => void {
   const token = `ov${Date.now().toString(36)}${seq++}`
   history.pushState({ overlay: token }, '')
   stack.push({ token, close })
+  let leaving = false
   return () => {
+    // 回退是异步的：在它完成之前又点了一次关闭，不能再退一步（否则会连下面的页面一起退掉）
+    if (leaving) return
+    leaving = true
     const i = stack.findIndex(x => x.token === token)
     if (i < 0) return
     // 它的历史记录还在最上面：回退一步，由下面的 popstate 统一关闭

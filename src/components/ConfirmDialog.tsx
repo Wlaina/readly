@@ -16,11 +16,20 @@ export default function ConfirmDialog() {
   useEffect(() => {
     if (!d) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeDialog(false)
-      if (e.key === 'Enter') closeDialog(true, !!d.check && checkedRef.current)
+      // 在最外层截住：弹窗开着时，下面的页面和面板都不该收到按键
+      e.stopImmediatePropagation()
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        closeDialog(false)
+      }
+      // 焦点在按钮上时，Enter 就是按那个按钮（焦点在“取消”上不能变成确认）
+      if (e.key === 'Enter' && !(e.target as HTMLElement | null)?.closest?.('button')) {
+        e.preventDefault()
+        closeDialog(true, !!d.check && checkedRef.current)
+      }
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
   }, [d])
 
   return (
