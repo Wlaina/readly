@@ -49,7 +49,7 @@
   --inset-left: max(env(safe-area-inset-left, 0px), var(--sys-left, 0px));
   --safe-top: max(16px, var(--inset-top));
   /* 手势条（约 24px）直接贴着放；三键导航、平板任务栏是实心的一条（≥ 40px），再留 8px 空隙 */
-  --safe-bottom: max(14px, var(--inset-bottom), min(var(--inset-bottom) + 8px, (var(--inset-bottom) - 32px) * 99));
+  --safe-bottom: max(14px, var(--inset-bottom), min(var(--inset-bottom) + 8px, (var(--inset-bottom) - 36px) * 99));
   --dock-h: 64px;
 }
 

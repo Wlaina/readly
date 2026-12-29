@@ -45,9 +45,89 @@ function plain(url: string) {
   return s.replace(/\\/g, '/').toLowerCase()
 }
 
+/**
+ * 手机上看不到控制台：把报错、屏幕尺寸和触摸时的掉帧情况传回电脑的终端。只在别的设备上跑，不含书的内容。
+ * 这段代码原样塞进网页，不经过编译，写法保守些。
+ */
+const REPORTER = `(() => {
+  if (/^(localhost|127\\.|tauri\\.)/.test(location.hostname)) return
+  let left = 300
+  const send = (kind, data) => {
+    if (left-- <= 0) return
+    fetch('/__readly/log', { method: 'POST', body: JSON.stringify({ kind, data }) }).catch(() => {})
+  }
+  addEventListener('error', e => send('error', e.message ? e.message + ' @' + String(e.filename).split('/').pop() + ':' + e.lineno : '资源加载失败 ' + (e.target && (e.target.src || e.target.href) || '').slice(0, 120)), true)
+  addEventListener('unhandledrejection', e => send('error', '未处理：' + String(e.reason && (e.reason.stack || e.reason.message) || e.reason).slice(0, 400)))
+  const raw = console.error
+  console.error = (...a) => { raw(...a); send('console', a.map(x => String(x && x.message || x)).join(' ').slice(0, 400)) }
+  const screenInfo = () => {
+    const d = document.createElement('div')
+    d.style.cssText = 'position:fixed;visibility:hidden;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)'
+    document.body.append(d)
+    const inset = getComputedStyle(d).padding
+    d.remove()
+    send('screen', { win: innerWidth + 'x' + innerHeight, screen: screen.width + 'x' + screen.height, body: Math.round(document.body.getBoundingClientRect().height), dock: Math.round((document.querySelector('.dock') || document.body).getBoundingClientRect().bottom), dpr: devicePixelRatio, inset, standalone: matchMedia('(display-mode: standalone)').matches || navigator.standalone === true, ua: navigator.userAgent, data: { ...document.documentElement.dataset } })
+  }
+  addEventListener('load', () => setTimeout(screenInfo, 3000))
+  let t = 0, end = 0, on = false, gaps = []
+  const loop = now => {
+    if (t) gaps.push(now - t)
+    t = now
+    if (now < end) return requestAnimationFrame(loop)
+    on = false
+    const slow = gaps.filter(g => g > 34).length
+    const worst = Math.round(Math.max(0, ...gaps))
+    const where = document.querySelector('.reader') ? '阅读页' : (document.querySelector('.app') || { dataset: {} }).dataset.tab
+    if (slow > 1 || worst > 60) send('jank', { where, frames: gaps.length, avg: +(gaps.reduce((a, b) => a + b, 0) / gaps.length).toFixed(1), slow, worst })
+    gaps = []; t = 0
+  }
+  const touch = () => { end = performance.now() + 900; if (!on) { on = true; requestAnimationFrame(loop) } }
+  for (const n of ['touchstart', 'touchmove', 'touchend']) addEventListener(n, touch, { passive: true, capture: true })
+})()`
+
+/**
+ * iOS 的“主屏幕网页”铺满到状态栏后面时，页面高度仍少算一个状态栏，底下会空出一条。
+ * 把 body 撑到整个屏幕高，并让它成为 fixed 元素的参照（transform），底栏、弹窗就都落到真正的底边。
+ * 只在这种情况下生效；装好的应用没有这个问题。
+ */
+const FILL = `(() => {
+  if (!(navigator.standalone === true)) return
+  const css = document.createElement('style')
+  document.head.append(css)
+  let full = 0
+  const real = Object.getOwnPropertyDescriptor(window, 'innerHeight').get
+  Object.defineProperty(window, 'innerHeight', { configurable: true, get: () => full || real.call(window) })
+  const fit = () => {
+    const d = document.createElement('div')
+    d.style.cssText = 'position:absolute;visibility:hidden;padding-top:env(safe-area-inset-top)'
+    document.documentElement.append(d)
+    const top = parseFloat(getComputedStyle(d).paddingTop) || 0
+    d.remove()
+    const h = real.call(window)
+    const lack = Math.max(screen.width, screen.height) - h
+    const next = innerWidth < h && top > 0 && Math.abs(lack - top) < 6 ? h + lack : 0
+    if (next === full) return
+    full = next
+    css.textContent = full ? 'html,body{height:' + full + 'px!important;bottom:auto!important}body{transform:translateZ(0)}' : ''
+  }
+  fit()
+  addEventListener('resize', fit)
+  addEventListener('load', () => setTimeout(fit, 300))
+})()`
+
 export const lanGuard = (): Plugin => ({
   name: 'readly-lan-guard',
   apply: 'serve',
+  transformIndexHtml: () => [
+    { tag: 'script', children: REPORTER, injectTo: 'head-prepend' },
+    // 要等 viewport-fit=cover 生效后才量得到边距，所以放在 body 开头
+    { tag: 'script', children: FILL, injectTo: 'body-prepend' },
+    // “添加到主屏幕”打开时铺满到状态栏后面，和装好的应用一样；不加的话顶上会留一条黑边
+    { tag: 'meta', attrs: { name: 'apple-mobile-web-app-capable', content: 'yes' }, injectTo: 'head' },
+    { tag: 'meta', attrs: { name: 'apple-mobile-web-app-status-bar-style', content: 'black-translucent' }, injectTo: 'head' },
+    { tag: 'meta', attrs: { name: 'apple-mobile-web-app-title', content: 'Readly 预览' }, injectTo: 'head' },
+    { tag: 'link', attrs: { rel: 'apple-touch-icon', href: '/icon.png' }, injectTo: 'head' },
+  ],
   configureServer(server) {
     const code = pairCode()
     let fails = 0
@@ -84,6 +164,13 @@ export const lanGuard = (): Plugin => ({
       paired.add(ip)
       const path = plain(req.url ?? '/').split(/[?#]/)[0]
       if (path.split('/').some(p => PRIVATE.some(x => x.toLowerCase() === p.replace(/[. ]+$/, '')))) return end(404)
+      if (path === '/__readly/log' && req.method === 'POST') {
+        let body = ''
+        req.on('data', d => (body = (body + d).slice(0, 4000)))
+        // 去掉控制字符，手机传来的内容只当文字打印
+        req.on('end', () => (console.log(`[手机] ${body.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')}`), end(204)))
+        return
+      }
       next()
     })
     const show = server.printUrls.bind(server)
