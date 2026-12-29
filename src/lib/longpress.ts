@@ -46,7 +46,14 @@ export function longPress(fire: () => void) {
       const t = e.touches[0]
       if (e.touches.length !== 1 || !t || Math.hypot(t.clientX - sx, t.clientY - sy) > SLOP) cancelLongPress()
     },
-    onTouchEnd: cancelLongPress,
+    onTouchEnd(e: RTouchEvent) {
+      cancelLongPress()
+      // iPhone 长按松手后仍会补一个 click，正好点中刚弹出的遮罩，菜单一松手就关了：在这里掐掉
+      if (fired && e.cancelable) {
+        e.preventDefault()
+        fired = false
+      }
+    },
     onTouchCancel: cancelLongPress,
   }
 }

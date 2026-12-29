@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { useStore } from '../lib/store'
 import { DEFAULT_EINK, type EinkConfig } from '../lib/eink'
-import { isAndroid, isIOS } from '../lib/device'
+import { isAndroid } from '../lib/device'
 import { tr } from '../lib/i18n'
 import { Row, Segmented, Toggle } from './ui'
 import { mainScroller, turnScreen, visibleHeight } from '../lib/einktouch'
@@ -48,7 +48,7 @@ export function EinkOptions() {
       <Row label={tr('封面与插图转灰度')} hint={tr('提高对比度，黑白屏上更清楚；彩色墨水屏可以关掉')}>
         <Toggle on={e.gray} onChange={v => set({ gray: v })} />
       </Row>
-      {(isAndroid || isIOS) && (
+      {isAndroid && (
         <Row label={tr('翻页键 / 音量键翻页')} hint={tr('很多阅读器的实体翻页键就是音量键')}>
           <Toggle on={e.keys} onChange={v => set({ keys: v })} />
         </Row>

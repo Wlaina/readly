@@ -246,7 +246,7 @@ export default function SettingsPage() {
               </Card>
             )}
 
-            {section === 'look' && (
+            {section === 'look' && !isIOS && (
               <Card>
                 <EinkSection />
               </Card>

@@ -14,7 +14,7 @@ import { Overlayer } from '../vendor/foliate-js/overlayer.js'
 import type { Annotation, HighlightColor } from '../lib/types'
 import { emptySearch, HIGHLIGHT_COLORS, NoteDialog, NotesList, SearchSheet, SelectionMenu, type SearchState, type SelectionInfo } from './ReaderTools'
 import { haptic, hasCutouts, hasNativeBrightness, setImmersive, setKeepScreenOn, setNativeBrightness, setSystemBarsDark, setVolumeKeys, toggleFullscreen } from '../lib/native'
-import { deviceClass } from '../lib/device'
+import { deviceClass, isIOS } from '../lib/device'
 import type { Progress } from '../lib/types'
 import { AppearanceControls, BehaviorControls } from './ReadingControls'
 import TocPanel, { tocWidth, type TocItem } from './TocPanel'
@@ -396,11 +396,14 @@ function TocButton({ onOpen, onPull }: { onOpen: () => void; onPull: (p: SheetPu
   const timer = useRef<ReturnType<typeof setTimeout>>()
   /** 刚刚拉出过目录：紧跟着的那次 click 不算点按 */
   const pulledAt = useRef(0)
+  /** 这次按住已经把目录拉出来了：松手时不要让 iPhone 补 click（会点中遮罩，把目录又关掉） */
+  const pulledNow = useRef(false)
   useEffect(() => () => clearTimeout(timer.current), [])
   const pull = () => {
     const s = st.current
     if (!s || s.pulled) return
     s.pulled = true
+    pulledNow.current = true
     pulledAt.current = Date.now()
     clearTimeout(timer.current)
     haptic(12)
@@ -418,6 +421,7 @@ function TocButton({ onOpen, onPull }: { onOpen: () => void; onPull: (p: SheetPu
         onOpen()
       }}
       onContextMenu={e => e.preventDefault()}
+      onTouchEnd={e => pulledNow.current && e.cancelable && e.preventDefault()}
       onPointerDown={e => {
         if (e.button !== 0) return
         try {
@@ -425,6 +429,7 @@ function TocButton({ onOpen, onPull }: { onOpen: () => void; onPull: (p: SheetPu
         } catch {
           /* 个别环境不支持捕获 */
         }
+        pulledNow.current = false
         st.current = { x: e.clientX, y: e.clientY, id: e.pointerId, pulled: false }
         clearTimeout(timer.current)
         timer.current = setTimeout(pull, 300)
@@ -967,10 +972,19 @@ export default function Reader({ hash, closing = false }: { hash: string; closin
       const doc: Document = e.detail.doc
       const index: number = e.detail.index
       guardDocument(doc) // 书页里也不弹浏览器右键菜单、不响应刷新等快捷键
+      // iPhone 点插图不会取消选区，划词菜单会一直挂着：手指落下时已经有选区的，这次轻点就收起它
+      let hadSel = false
+      if (isIOS) doc.addEventListener('touchstart', () => (hadSel = !!selRef.current), { passive: true })
       doc.addEventListener('click', ev => {
         if (ev.defaultPrevented || (ev.target as Element)?.closest?.('a[href]')) return
         const s = doc.getSelection()
-        if (s && !s.isCollapsed) return
+        if (s && !s.isCollapsed) {
+          if (hadSel) {
+            s.removeAllRanges()
+            setSel(null)
+          }
+          return
+        }
         const frame = doc.defaultView?.frameElement as HTMLElement | null
         const left = frame?.getBoundingClientRect().left ?? 0
         const x = left + ev.clientX

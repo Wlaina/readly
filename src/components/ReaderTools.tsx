@@ -3,6 +3,7 @@
  * 渲染引擎（foliate-js）负责搜索与高亮的绘制，这里只负责界面。
  */
 import { useEffect, useRef, useState, useLayoutEffect } from 'react'
+import { isIOS } from '../lib/device'
 import { useStore } from '../lib/store'
 import type { Annotation, HighlightColor } from '../lib/types'
 import { tr } from '../lib/i18n'
@@ -211,6 +212,15 @@ export function SelectionMenu({
     const safeBottom = (parseFloat(cs.getPropertyValue('scroll-margin-bottom')) || 0) + 10
     const W = el.offsetWidth
     const H = el.offsetHeight
+    if (isIOS && !sel.existing) {
+      // iPhone 的“拷贝 / 查询 / 翻译”紧贴选区，在上在下由系统定，贴着放一定会叠住：
+      // 这里停在屏幕底部；选区（连同系统菜单）快碰到底部时换到顶部
+      const dock = innerHeight - safeBottom - H
+      const room = 72
+      const up = sel.rect.bottom + room > dock && sel.rect.top - room > safeTop + H
+      setPos({ left: (innerWidth - W) / 2, top: up ? safeTop : dock })
+      return
+    }
     const left = Math.max(10, Math.min(innerWidth - W - 10, sel.rect.left + sel.rect.width / 2 - W / 2))
     // 放在选区下方（安卓系统的复制菜单一般在上方，避免互相遮挡）；下方放不下时放上方
     const below = sel.rect.bottom + 12

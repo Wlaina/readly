@@ -1,6 +1,6 @@
 import { builtinFontFaceCSS, customFontFaceCSS, MONO_STACK, resolveFont } from './fonts'
 import type { CustomFont } from './types'
-import { deviceClass } from './device'
+import { deviceClass, isIOS } from './device'
 import type { Motion, MotionSpeed } from './motion'
 import type { Lang } from './i18n'
 import { DEFAULT_EINK, einkBookCSS, type EinkConfig } from './eink'
@@ -346,7 +346,8 @@ export function mergeSettings(saved: Partial<Settings> | null | undefined): Sett
     ...DEFAULT_SETTINGS,
     ...saved,
     ...(legacyTheme ? { appTheme: 'system' as const } : {}),
-    eink: { ...DEFAULT_EINK, ...saved?.eink },
+    // iPhone / iPad 没有墨水屏，设置里也不给这个开关：以前开过的一律当作关着
+    eink: { ...DEFAULT_EINK, ...saved?.eink, ...(isIOS && { on: false }) },
     reading: { ...DEFAULT_SETTINGS.reading, ...saved?.reading, ...(legacyTheme ? { autoDark: false } : {}) },
     behavior,
   }
