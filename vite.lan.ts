@@ -66,7 +66,7 @@ const REPORTER = `(() => {
     document.body.append(d)
     const inset = getComputedStyle(d).padding
     d.remove()
-    send('screen', { win: innerWidth + 'x' + innerHeight, screen: screen.width + 'x' + screen.height, body: Math.round(document.body.getBoundingClientRect().height), dock: Math.round((document.querySelector('.dock') || document.body).getBoundingClientRect().bottom), dpr: devicePixelRatio, inset, standalone: matchMedia('(display-mode: standalone)').matches || navigator.standalone === true, ua: navigator.userAgent, data: { ...document.documentElement.dataset } })
+    send('screen', { win: innerWidth + 'x' + innerHeight, screen: screen.width + 'x' + screen.height, scrollH: document.documentElement.scrollHeight, scrollY: Math.round(scrollY), body: Math.round(document.body.getBoundingClientRect().height), dock: Math.round((document.querySelector('.dock') || document.body).getBoundingClientRect().bottom), dpr: devicePixelRatio, inset, standalone: matchMedia('(display-mode: standalone)').matches || navigator.standalone === true, ua: navigator.userAgent, data: { ...document.documentElement.dataset } })
   }
   addEventListener('load', () => setTimeout(screenInfo, 3000))
   let t = 0, end = 0, on = false, gaps = []
@@ -88,16 +88,19 @@ const REPORTER = `(() => {
 /**
  * iOS 的“主屏幕网页”铺满到状态栏后面时，页面高度仍少算一个状态栏，底下会空出一条。
  * 把 body 撑到整个屏幕高，并让它成为 fixed 元素的参照（transform），底栏、弹窗就都落到真正的底边。
+ * html 不能再是 position: fixed：钉住的内容 iOS 只画到少算的那个高度，下面会被切掉。
  * 只在这种情况下生效；装好的应用没有这个问题。
  */
 const FILL = `(() => {
   if (!(navigator.standalone === true)) return
   const css = document.createElement('style')
   document.head.append(css)
-  let full = 0
+  let full = 0, width = 0
   const real = Object.getOwnPropertyDescriptor(window, 'innerHeight').get
   Object.defineProperty(window, 'innerHeight', { configurable: true, get: () => full || real.call(window) })
   const fit = () => {
+    // 补上之后 iOS 会把 innerHeight 改报成全高，再算就会以为不缺；宽度没变（没转屏）就保持
+    if (full && innerWidth === width) return
     const d = document.createElement('div')
     d.style.cssText = 'position:absolute;visibility:hidden;padding-top:env(safe-area-inset-top)'
     document.documentElement.append(d)
@@ -108,7 +111,8 @@ const FILL = `(() => {
     const next = innerWidth < h && top > 0 && Math.abs(lack - top) < 6 ? h + lack : 0
     if (next === full) return
     full = next
-    css.textContent = full ? 'html,body{height:' + full + 'px!important;bottom:auto!important}body{transform:translateZ(0)}' : ''
+    width = innerWidth
+    css.textContent = full ? 'html{position:static!important;overflow:visible!important;height:' + full + 'px!important}body{position:relative!important;inset:auto!important;height:' + full + 'px!important;transform:translateZ(0)}' : ''
   }
   fit()
   addEventListener('resize', fit)

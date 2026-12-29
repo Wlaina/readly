@@ -50,6 +50,13 @@ class ReadlyPlugin: Plugin, SFSafariViewControllerDelegate {
 
   public override func load(webview: WKWebView) {
     self.webView = webview
+    // iOS 26 起系统会在滚动内容的顶边、底边盖一层渐隐模糊，书架标题和底栏会发虚
+    #if compiler(>=6.2)
+    if #available(iOS 26.0, *) {
+      webview.scrollView.topEdgeEffect.isHidden = true
+      webview.scrollView.bottomEdgeEffect.isHidden = true
+    }
+    #endif
     if !observersAdded {
       observersAdded = true
       let nc = NotificationCenter.default
