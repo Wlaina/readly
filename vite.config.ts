@@ -2,6 +2,7 @@ import { defineConfig, type Plugin } from 'vite'
 import { rmSync } from 'node:fs'
 import { resolve } from 'node:path'
 import react from '@vitejs/plugin-react'
+import { lanGuard, PRIVATE } from './vite.lan'
 
 const host = process.env.TAURI_DEV_HOST
 
@@ -16,7 +17,7 @@ const stripDevSamples = (): Plugin => ({
 })
 
 export default defineConfig({
-  plugins: [react(), stripDevSamples()],
+  plugins: [lanGuard(), react(), stripDevSamples()],
   clearScreen: false,
   server: {
     port: 1420,
@@ -24,6 +25,8 @@ export default defineConfig({
     host: host || false,
     hmr: host ? { protocol: 'ws', host, port: 1421 } : undefined,
     watch: { ignored: ['**/src-tauri/**'] },
+    // 前三项是 Vite 的默认值
+    fs: { deny: ['.env', '.env.*', '*.{crt,pem}', ...PRIVATE.flatMap(p => [`**/${p}`, `**/${p}/**`])] },
   },
   envPrefix: ['VITE_', 'TAURI_ENV_*'],
   build: {

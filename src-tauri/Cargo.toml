@@ -8,6 +8,10 @@ edition = "2021"
 name = "readly_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# iPhone 上的“Readly 测试版”外壳，见 src/shell.rs；正式版不开
+shell = ["tauri/devtools"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

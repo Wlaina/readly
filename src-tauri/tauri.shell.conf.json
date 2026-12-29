@@ -1,0 +1,15 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ReadlyDev",
+  "identifier": "com.readly.reader.dev",
+  "build": {
+    "beforeBuildCommand": "",
+    "frontendDist": "../dev-shell"
+  },
+  "bundle": {
+    "createUpdaterArtifacts": false,
+    "iOS": {
+      "infoPlist": "./Info.shell.plist"
+    }
+  }
+}

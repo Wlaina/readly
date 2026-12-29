@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
+    <title>Readly 测试版</title>
+    <!-- iPhone 测试版外壳的连接页，见 src-tauri/src/shell.rs -->
+    <style>
+      :root { --bg: #f5f4ed; --card: #fff; --text: #141413; --muted: #6b6a63; --line: #dcd9cc; --brand: #c6613f; --err: #b53333; color-scheme: light; }
+      @media (prefers-color-scheme: dark) { :root { --bg: #141413; --card: #252523; --text: #faf9f5; --muted: #a9a79c; --line: #45443f; --brand: #d97757; --err: #f0857b; color-scheme: dark; } }
+      * { box-sizing: border-box; }
+      body { margin: 0; min-height: 100vh; min-height: 100dvh; display: flex; align-items: center; justify-content: center; background: var(--bg); color: var(--text); font: 16px/1.6 -apple-system, "PingFang SC", "Microsoft YaHei UI", sans-serif; padding: max(24px, env(safe-area-inset-top)) 24px max(24px, env(safe-area-inset-bottom)); }
+      main { width: 100%; max-width: 380px; }
+      h1 { font-size: 24px; margin: 0 0 4px; }
+      p { margin: 0 0 18px; color: var(--muted); font-size: 14.5px; }
+      form { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 18px; }
+      label { display: block; font-size: 13.5px; color: var(--muted); margin-bottom: 14px; }
+      input { display: block; width: 100%; margin-top: 4px; padding: 11px 12px; font-size: 17px; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 11px; outline: 0; }
+      input:focus { border-color: var(--brand); }
+      button { width: 100%; min-height: 46px; border: 0; border-radius: 13px; background: var(--brand); color: #fff; font-size: 16px; font-weight: 600; }
+      button.plain { background: none; color: var(--brand); }
+      button:disabled { opacity: .55; }
+      #msg { min-height: 26px; margin: 14px 2px 0; }
+      #msg.err { color: var(--err); }
+      [hidden] { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Readly 测试版</h1>
+      <p id="intro">界面从你的电脑加载。手机和电脑要连同一个网络。</p>
+      <form id="form" hidden>
+        <label>电脑地址<input id="url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="192.168.1.5" /></label>
+        <label>配对码<input id="code" inputmode="numeric" autocomplete="off" maxlength="6" placeholder="6 位数字" /></label>
+        <button id="go">连接</button>
+      </form>
+      <button id="change" class="plain" hidden>换一个地址</button>
+      <p id="msg" role="status"></p>
+    </main>
+    <script>
+      const $ = id => document.getElementById(id)
+      const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args)
+      const say = (text, err) => { $('msg').textContent = text; $('msg').className = err ? 'err' : '' }
+      const normalize = s => {
+        s = s.trim().replace(/[。．]/g, '.').replace(/：/g, ':')
+        if (!/^http:\/\//i.test(s)) s = 'http://' + s
+        const u = new URL(s)
+        if (!u.port) u.port = '1420'
+        return u.origin + '/'
+      }
+      const enter = t => location.replace(t.url + '?k=' + encodeURIComponent(t.code))
+      let auto = 0 // 每次重新开始自动重试时加一，旧的那轮就停下
+
+      function edit(t) {
+        auto++
+        $('form').hidden = false
+        $('change').hidden = true
+        if (t) { $('url').value = new URL(t.url).host.replace(/:1420$/, ''); $('code').value = t.code }
+      }
+
+      // 记住的地址：一直试到电脑那边开起来为止
+      async function connect(t) {
+        const run = ++auto
+        $('change').hidden = false
+        say('正在连接 ' + new URL(t.url).host + ' …')
+        while (run === auto) {
+          try {
+            await invoke('shell_probe', t)
+            if (run === auto) enter(t)
+            return
+          } catch (e) {
+            if (run !== auto) return
+            if (!String(e).includes('连不上')) { edit(t); return say(String(e), true) }
+            say('还没连上电脑，正在重试。请确认电脑上的预览开着，并且在同一个网络。', true)
+          }
+          await new Promise(r => setTimeout(r, 1500))
+        }
+      }
+
+      let saved = null
+      $('change').onclick = () => { edit(saved); say('') }
+      $('form').onsubmit = async e => {
+        e.preventDefault()
+        let t
+        try { t = { url: normalize($('url').value), code: $('code').value.trim() } } catch { return say('地址不对，照电脑上显示的填', true) }
+        $('go').disabled = true
+        say('正在连接…如果弹出“查找本地网络设备”，请点允许')
+        try {
+          await invoke('shell_probe', t)
+          await invoke('shell_save', t)
+          if (saved && saved.url === t.url) return enter(t)
+          // 新地址要重开应用才会登记成自家页面
+          $('form').hidden = true
+          say('已经记住。Readly 测试版会自己关掉，再点一次图标打开就好。')
+          setTimeout(() => invoke('shell_exit'), 2600)
+        } catch (err) {
+          say(String(err), true)
+        }
+        $('go').disabled = false
+      }
+
+      invoke('shell_target').then(t => { saved = t; t ? connect(t) : edit() }, e => { edit(); say(String(e), true) })
+    </script>
+  </body>
+</html>

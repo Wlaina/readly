@@ -1,0 +1,71 @@
+# iPhone 上的“Readly 测试版”外壳：界面从电脑上的预览服务（npm run dev:phone）加载，改前端不用重新打包。
+# 只有改了 Rust / Swift 原生部分，才需要重新推 ios-shell 分支打包。与正式版分开安装（com.readly.reader.dev）。
+name: iOS shell
+
+on:
+  push:
+    branches: [ios-shell]
+
+concurrency:
+  group: ios-shell
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 生成 iOS 工程
+        run: |
+          set -eo pipefail
+          npx tauri ios init --ci --config src-tauri/tauri.shell.conf.json
+          cp src-tauri/icons/ios/*.png src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset/
+
+      - name: 编译并打包（不签名）
+        run: |
+          set -eo pipefail
+          npx tauri ios build --ci --no-sign --target aarch64 --features shell --config src-tauri/tauri.shell.conf.json
+          IPA=$(find src-tauri/gen/apple/build -name '*.ipa' | head -1)
+          cp "$IPA" Readly-dev-shell.ipa
+          ls -lh Readly-dev-shell.ipa
+
+      # 名字、身份、局域网权限有一项不对，外壳装上也用不了，在这里就拦下来
+      - name: 核对安装包
+        run: |
+          set -eo pipefail
+          unzip -q Readly-dev-shell.ipa -d ipa
+          P=$(ls ipa/Payload/*.app/Info.plist)
+          pb() { /usr/libexec/PlistBuddy -c "Print :$1" "$P"; }
+          pb CFBundleDisplayName; pb CFBundleIdentifier; pb NSLocalNetworkUsageDescription
+          test "$(pb CFBundleIdentifier)" = com.readly.reader.dev
+          test "$(pb NSAppTransportSecurity:NSAllowsArbitraryLoads)" = true
+          BIN="$(dirname "$P")/$(pb CFBundleExecutable)"
+          # 编译器可能把短字符串拆开，找不到只提醒，不算失败
+          LC_ALL=C grep -aq shell_probe "$BIN" || echo "::warning::没在主程序里找到 shell_probe，确认 --features shell 生效了没有"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Readly-dev-shell
+          path: Readly-dev-shell.ipa
+          retention-days: 30

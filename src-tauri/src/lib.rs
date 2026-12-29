@@ -5,6 +5,9 @@ use std::sync::Mutex;
 #[allow(unused_imports)]
 use tauri::{Emitter, Manager};
 
+#[cfg(feature = "shell")]
+mod shell;
+
 #[cfg(desktop)]
 mod browser;
 #[cfg(desktop)]
@@ -944,7 +947,14 @@ pub fn run() {
     *open_files.pending.lock().unwrap() = initial;
 
     #[allow(unused_mut)]
+    let mut ctx = tauri::generate_context!();
+    #[allow(unused_mut)]
     let mut builder = tauri::Builder::default();
+    // iPhone 测试版外壳：界面从电脑上的预览服务加载
+    #[cfg(feature = "shell")]
+    {
+        builder = builder.manage(shell::prepare(&mut ctx));
+    }
 
     // 桌面端：已有窗口时，把新打开的文件转交给现有实例
     #[cfg(desktop)]
@@ -1022,9 +1032,17 @@ pub fn run() {
             book_quickxor,
             file_quickxor,
             onedrive_root,
-            dir_mtime
+            dir_mtime,
+            #[cfg(feature = "shell")]
+            shell::shell_target,
+            #[cfg(feature = "shell")]
+            shell::shell_probe,
+            #[cfg(feature = "shell")]
+            shell::shell_save,
+            #[cfg(feature = "shell")]
+            shell::shell_exit
         ])
-        .build(tauri::generate_context!())
+        .build(ctx)
         .expect("error while running Readly")
         .run(|_app, _event| {
             // iOS：从“文件”App 或分享面板“用 Readly 打开”的书。系统已经把文件复制到 Documents/Inbox，
