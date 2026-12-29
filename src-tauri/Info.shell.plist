@@ -16,5 +16,14 @@
   <false/>
   <key>ITSAppUsesNonExemptEncryption</key>
   <false/>
+  <!-- 不声明的话系统当它是英文应用，选字菜单会显示 Copy / Look Up -->
+  <key>CFBundleDevelopmentRegion</key>
+  <string>zh-Hans</string>
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>zh-Hans</string>
+    <string>zh-Hant</string>
+    <string>en</string>
+  </array>
 </dict>
 </plist>

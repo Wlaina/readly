@@ -142,6 +142,20 @@ code, .mono { font-family: var(--font-mono); }
   -webkit-overflow-scrolling: touch;
 }
 .page-inner { max-width: 1080px; margin: 0 auto; }
+/* 手机上往下滚时，封面会垫在状态栏的时间后面：滚起来后在那一条铺一层渐变。没有状态栏的设备高度是 0；
+   不支持滚动时间线的旧系统就不铺 */
+@supports (animation-timeline: scroll()) {
+  :root:not([data-eink]) .page:not(.settings-page)::before {
+    content: ''; display: block; position: sticky; top: calc(var(--safe-top) * -1); z-index: 6; pointer-events: none; opacity: 0; /* 粘性定位从内边距以内算起，要往上抵掉 */
+    height: calc(var(--inset-top) * 1.35);
+    margin: calc(var(--safe-top) * -1) calc(var(--inset-right) * -1 - 16px) calc(var(--safe-top) - var(--inset-top) * 1.35) calc(var(--inset-left) * -1 - 16px);
+    background: linear-gradient(to bottom, color-mix(in srgb, var(--canvas) 88%, transparent) 45%, transparent);
+    animation: status-scrim linear both; animation-timeline: scroll(nearest block); animation-range: 0 48px;
+  }
+  .page:not(.settings-page) > .page-inner { display: flow-root; } /* 不让标题的上边距和它合并，否则整页会错位 */
+}
+input:placeholder-shown { text-overflow: ellipsis; } /* 窄屏上提示字放不下时收成省略号，不切半个字 */
+@keyframes status-scrim { to { opacity: 1; } }
 .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 12px 0 18px; }
 .page-head h1 { font-size: 30px; line-height: 1.2; margin: 0; }
 .page-head .sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
@@ -474,6 +488,7 @@ select.field { appearance: none; padding-right: 30px; background-image: linear-g
 .stat-tile { border-radius: var(--radius); padding: 14px 16px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .stat-tile span { font-size: 12.5px; color: var(--muted); }
 .stat-tile b { font-size: 22px; font-weight: 500; line-height: 1.3; }
+@media (max-width: 480px) { .stat-tile b { font-size: 19px; line-height: 1.5; } } /* 手机上“16 小时 44 分”要放得进一行 */
 .chart { touch-action: pan-y; display: grid; grid-template-columns: repeat(14, minmax(0, 1fr)); gap: 2px; height: 180px; padding-top: 34px; }
 .chart-col { position: relative; display: flex; flex-direction: column; min-width: 0; cursor: default; }
 .chart-bar-wrap { flex: 1; display: flex; align-items: flex-end; border-bottom: 1px solid var(--border-strong); }
@@ -893,6 +908,8 @@ select.field { appearance: none; padding-right: 30px; background-image: linear-g
    越通透，背后的莫奈背景越清楚；同时加大模糊和饱和度，保证文字仍然清晰可读 */
 :root[data-glass="clear"] { --glass-bg: rgba(255, 255, 255, 0.46); --glass-blur: 22px; --glass-sat: 1.7; --card-bg: rgba(255, 255, 255, 0.62); }
 :root[data-glass="clear"][data-theme="dark"] { --glass-bg: rgba(37, 37, 35, 0.48); --card-bg: rgba(37, 37, 35, 0.70); }
+:root[data-glass="clear"]:not([data-eink]) .dock { --glass-bg: rgba(255, 255, 255, 0.68); } /* 底栏会压在封面上，太透了字看不清 */
+:root[data-glass="clear"][data-theme="dark"]:not([data-eink]) .dock { --glass-bg: rgba(37, 37, 35, 0.74); }
 :root[data-glass="frosted"] { --glass-bg: rgba(255, 255, 255, 0.84); --glass-blur: 18px; --card-bg: rgba(255, 255, 255, 0.88); }
 :root[data-glass="frosted"][data-theme="dark"] { --glass-bg: rgba(37, 37, 35, 0.84); --card-bg: rgba(37, 37, 35, 0.92); }
 
